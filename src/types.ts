@@ -9,7 +9,13 @@ export interface Env {
   R2_BUCKET_NAME: string;
   DEFAULT_EXPIRY_DAYS?: string;
   SESSION_MAX_AGE_DAYS?: string;
+  // Lifetime of sessions created by a web browser (web app and installed PWA).
+  BROWSER_SESSION_MAX_AGE_DAYS?: string;
   HISTORY_RETENTION_DAYS?: string;
+  // Comma-separated email addresses allowed to hold accounts. When set, every
+  // other account is refused at sign-in, on each request and by administration.
+  // Email sign-in codes and self-service password reset require it.
+  ACCOUNT_EMAIL_ALLOWLIST?: string;
 
   // Secrets
   // High-entropy credential root, minimum 32 characters. Rotation invalidates
@@ -129,6 +135,17 @@ export function sessionMaxAge(env: Pick<Env, "SESSION_MAX_AGE_DAYS">): number {
   return Math.round(safeDays * 24 * 3600);
 }
 
+// Browser sessions are shorter than native-app sessions. Browsers are detected
+// by the Fetch Metadata headers they always attach; native clients send none.
+const DEFAULT_BROWSER_SESSION_MAX_AGE_DAYS = 7;
+
+/** Browser session lifetime in seconds, capped by the general session lifetime. */
+export function browserSessionMaxAge(env: Pick<Env, "SESSION_MAX_AGE_DAYS" | "BROWSER_SESSION_MAX_AGE_DAYS">): number {
+  const days = Number(env.BROWSER_SESSION_MAX_AGE_DAYS ?? DEFAULT_BROWSER_SESSION_MAX_AGE_DAYS);
+  const safeDays = Number.isFinite(days) && days > 0 ? days : DEFAULT_BROWSER_SESSION_MAX_AGE_DAYS;
+  return Math.min(Math.round(safeDays * 24 * 3600), sessionMaxAge(env));
+}
+
 /** Placeholder admin password shipped in examples; refused at runtime. */
 export const INSECURE_DEFAULT_PASSWORD = "change-me";
 
@@ -145,10 +162,21 @@ export function assertEnv(env: Env): void {
   if (env.ADMIN_PASSWORD === INSECURE_DEFAULT_PASSWORD) {
     throw new Error("ADMIN_PASSWORD is set to the insecure default 'change-me'. Set a real password.");
   }
+  if (env.ACCOUNT_EMAIL_ALLOWLIST !== undefined && parseAllowlist(env.ACCOUNT_EMAIL_ALLOWLIST) === null) {
+    throw new Error("ACCOUNT_EMAIL_ALLOWLIST must be a comma-separated list of email addresses.");
+  }
   if (env.SESSION_SECRET.length < 32) {
     throw new Error("SESSION_SECRET must contain at least 32 characters of high-entropy random material. Rotation requires account password resets.");
   }
 }
+/** Lower-cased allowlist entries, or null when any entry is malformed. An empty
+ * value is a valid allowlist that admits nobody (fail closed, never open). */
+export function parseAllowlist(value: string): ReadonlySet<string> | null {
+  const entries = value.split(/[\s,]+/).filter(Boolean).map(e => e.toLowerCase());
+  if (entries.some(e => e.length > 254 || !/^[^\s@,]+@[^\s@,]+\.[^\s@,]+$/.test(e))) return null;
+  return new Set(entries);
+}
+
 export interface EmailPreferences {
   share_downloads: boolean;
   request_uploads: boolean;

@@ -7,6 +7,7 @@ import type { AppEnv, UserRow } from "../types";
 import { SESSION_COOKIE } from "../types";
 import { timingSafeEqualStr } from "./crypto";
 import { nowSeconds, tokenHash } from "./accounts";
+import { isEligibleEmail } from "./eligibility";
 
 export function assertSameOrigin(c: Context<AppEnv>): void {
   if (["GET", "HEAD", "OPTIONS"].includes(c.req.method)) return;
@@ -28,7 +29,9 @@ async function loadSession(c: Context<AppEnv>): Promise<UserRow | null> {
     JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>?
     AND u.status='active' AND s.generation=u.session_generation`)
     .bind(hash, nowSeconds()).first<UserRow & { reauth_at: number }>();
-  if (!row) return null;
+  // Accounts outside ACCOUNT_EMAIL_ALLOWLIST lose access at once, including
+  // sessions created before the allowlist was configured.
+  if (!row || !isEligibleEmail(c.env, row.email)) return null;
   const expectedUser = c.req.header("X-Expected-User");
   if (expectedUser !== undefined && expectedUser !== row.id) {
     throw new HTTPException(401, {

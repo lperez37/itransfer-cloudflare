@@ -8,7 +8,8 @@
  *    row deactivated (kept for the admin dashboard history).
  * 4. Password attempts older than 7 days, download records older than 90 days,
  *    and rate-limit hits older than 1 day pruned.
- * 5. Expired account sessions/tokens, auth attempts older than one day, and
+ * 5. Expired account sessions/tokens/sign-in codes, auth attempts and
+ *    email authentication counters older than one day, and
  *    account audit entries older than 365 days pruned in bounded batches.
  *    Cost usage is retained independently of content/download history purges.
  *
@@ -197,6 +198,12 @@ async function pruneAccountBookkeeping(env: Env): Promise<void> {
     env.DB.prepare(`DELETE FROM password_tokens WHERE token_hash IN
       (SELECT token_hash FROM password_tokens WHERE expires_at <= ? ORDER BY expires_at LIMIT ?)`)
       .bind(now, CLEANUP_BATCH_LIMIT),
+    env.DB.prepare(`DELETE FROM email_sign_in_challenges WHERE challenge_hash IN
+      (SELECT challenge_hash FROM email_sign_in_challenges WHERE expires_at <= ? ORDER BY expires_at LIMIT ?)`)
+      .bind(now, CLEANUP_BATCH_LIMIT),
+    env.DB.prepare(`DELETE FROM email_auth_events WHERE id IN
+      (SELECT id FROM email_auth_events WHERE at < ? ORDER BY at LIMIT ?)`)
+      .bind(now - 86400, CLEANUP_BATCH_LIMIT),
     env.DB.prepare(`DELETE FROM auth_attempts WHERE id IN
       (SELECT id FROM auth_attempts WHERE at < ? ORDER BY at LIMIT ?)`)
       .bind(now - 86400, CLEANUP_BATCH_LIMIT),

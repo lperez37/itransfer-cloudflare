@@ -1,10 +1,11 @@
-/** Invite-only authentication. No email delivery and no legacy-cookie fallback. */
+/** Invite-only authentication: password proofs (web and Android), email sign-in
+ * codes and self-service reset links (web). No sign-up and no legacy-cookie fallback. */
 import { Hono, type Context } from "hono";
 import { readEmailPreferences, patchEmailPreferences, schedulePasswordChangedEmail } from "../lib/email-preferences";
-import { setCookie, deleteCookie } from "hono/cookie";
+import { setCookie, deleteCookie, getCookie } from "hono/cookie";
 import { HTTPException } from "hono/http-exception";
 import type { AppEnv, UserRow } from "../types";
-import { SESSION_COOKIE, sessionMaxAge } from "../types";
+import { SESSION_COOKIE, browserSessionMaxAge, sessionMaxAge } from "../types";
 import { timingSafeEqualStr } from "../lib/crypto";
 import { csrfProtection, requireSession, sessionEmail } from "../lib/auth";
 import {
@@ -12,9 +13,17 @@ import {
   onlyFields, PASSWORD_ITERATIONS, passwordInput, proofInput, publicUser, randomToken, recordAudit, tokenHash,
   validatePassword, verifyPasswordProof,
 } from "../lib/accounts";
+import { isEligibleEmail } from "../lib/eligibility";
+import {
+  CODE_SECONDS, SIGN_IN_COOKIE, challengeId, checkSignInCode, emailSignInEnabled, isChallengeToken,
+  issuePasswordReset, issueSignInCode, passwordResetEnabled,
+} from "../lib/email-sign-in";
 
 const invalidLogin = () => new HTTPException(401, { message: "Invalid email or password" });
 const invalidPassword = () => new HTTPException(401, { message: "Invalid credentials" });
+const invalidCode = () => new HTTPException(400, { message: "Invalid or expired sign-in code" });
+const emailUnavailable = () => new HTTPException(503, { message: "Email sign-in is not available" });
+const EMAIL_SENT = "If that email address can sign in, a message is on its way";
 
 /** The insert, durable marker and legacy ownership backfill commit together.
  * An empty table alone is NOT enough: the marker permanently closes fallback.
@@ -62,27 +71,70 @@ async function bootstrap(c: Context<AppEnv>, email: string, proof: string, passw
   return c.env.DB.prepare("SELECT * FROM users WHERE id=?").bind(id).first<UserRow>();
 }
 
-async function createSession(c: Context<AppEnv>, user: UserRow): Promise<void> {
+/** Web browsers always attach the Sec-Fetch-Site metadata header; the Android
+ * app (OkHttp) and scripts never do (Node fetch adds only Sec-Fetch-Mode).
+ * Browser sessions get the shorter browser lifetime and SameSite=Strict.
+ * Omitting the header cannot extend anything an Android sign-in could not get. */
+function browserClient(c: Context<AppEnv>): boolean {
+  return c.req.header("Sec-Fetch-Site") !== undefined;
+}
+
+type SessionProof = { kind: "password" } | { kind: "code"; challenge: string };
+
+async function createSession(c: Context<AppEnv>, user: UserRow, proof: SessionProof = { kind: "password" }): Promise<void> {
   const token = randomToken();
   const hash = await tokenHash(token);
   const now = nowSeconds();
-  const lifetime = sessionMaxAge(c.env);
-  const results = await c.env.DB.batch([
+  const browser = browserClient(c);
+  const lifetime = browser ? browserSessionMaxAge(c.env) : sessionMaxAge(c.env);
+  // A password session is bound to the verified hash; a code session to the
+  // still-pending challenge, which this same transaction then consumes.
+  const condition = proof.kind === "password"
+    ? "password_hash=? AND session_generation=?"
+    : `session_generation=? AND password_change_required=0 AND EXISTS(SELECT 1 FROM email_sign_in_challenges ch
+        WHERE ch.challenge_hash=? AND ch.user_id=users.id AND ch.generation=users.session_generation AND ch.expires_at>?)`;
+  const values = proof.kind === "password"
+    ? [user.password_hash, user.session_generation] : [user.session_generation, proof.challenge, now];
+  const statements = [
     c.env.DB.prepare(`INSERT INTO user_sessions(token_hash,user_id,generation,created_at,expires_at,reauth_at)
       SELECT ?,id,session_generation,?,?,? FROM users WHERE id=? AND status='active'
-      AND password_hash=? AND session_generation=? RETURNING token_hash`)
-      .bind(hash, now, now + lifetime, now, user.id, user.password_hash, user.session_generation),
+      AND ${condition} RETURNING token_hash`)
+      .bind(hash, now, now + lifetime, now, user.id, ...values),
     c.env.DB.prepare(`UPDATE users SET last_login_at=? WHERE id=?
       AND EXISTS(SELECT 1 FROM user_sessions WHERE token_hash=?)`).bind(isoNow(), user.id, hash),
-    c.env.DB.prepare(`INSERT INTO account_audit(actor_id,target_id,action,created_at)
-      SELECT user_id,user_id,'auth.login',? FROM user_sessions WHERE token_hash=?`).bind(isoNow(), hash),
+    proof.kind === "password"
+      ? c.env.DB.prepare(`INSERT INTO account_audit(actor_id,target_id,action,created_at)
+        SELECT user_id,user_id,'auth.login',? FROM user_sessions WHERE token_hash=?`).bind(isoNow(), hash)
+      : c.env.DB.prepare(`INSERT INTO account_audit(actor_id,target_id,action,detail,created_at)
+        SELECT user_id,user_id,'auth.login_code',?,? FROM user_sessions WHERE token_hash=?`)
+        .bind(browser ? "client:browser" : "client:native", isoNow(), hash),
     c.env.DB.prepare("DELETE FROM user_sessions WHERE token_hash IN (SELECT token_hash FROM user_sessions WHERE expires_at<=? LIMIT 100)").bind(now),
-  ]);
-  if (!results[0]?.results.length) throw invalidLogin();
+  ];
+  if (proof.kind === "code") {
+    statements.push(c.env.DB.prepare(`DELETE FROM email_sign_in_challenges WHERE challenge_hash=?
+      AND EXISTS(SELECT 1 FROM user_sessions WHERE token_hash=?)`).bind(proof.challenge, hash));
+  }
+  const results = await c.env.DB.batch(statements);
+  if (!results[0]?.results.length) throw proof.kind === "password" ? invalidLogin() : invalidCode();
   setCookie(c, SESSION_COOKIE, token, {
     httpOnly: true, secure: new URL(c.req.url).protocol === "https:",
-    sameSite: "Lax", maxAge: lifetime, path: "/",
+    sameSite: browser ? "Strict" : "Lax", maxAge: lifetime, path: "/",
   });
+}
+
+function signInCookie(c: Context<AppEnv>, value: string, maxAge: number): void {
+  setCookie(c, SIGN_IN_COOKIE, value, {
+    httpOnly: true, secure: new URL(c.req.url).protocol === "https:",
+    sameSite: "Strict", maxAge, path: "/api/auth",
+  });
+}
+
+/** Mail work runs after the response so its timing reveals nothing. */
+function afterResponse(c: Context<AppEnv>, work: Promise<void>, event: string): void {
+  c.executionCtx.waitUntil(work.catch(() => {
+    // Errors may embed request or provider details: record only the event.
+    console.error(JSON.stringify({ event }));
+  }));
 }
 
 export const authRoutes = new Hono<AppEnv>()
@@ -125,6 +177,53 @@ export const authRoutes = new Hono<AppEnv>()
     if (!target) throw new HTTPException(400, { message: "Invalid or expired setup link" });
     return c.json({ salt: target.password_salt, iterations: PASSWORD_ITERATIONS, bootstrap: false });
   })
+  .get("/options", (c) => c.json({
+    password: true,
+    email_code: emailSignInEnabled(c.env),
+    password_reset: passwordResetEnabled(c.env),
+  }))
+  .post("/email-code", async (c) => {
+    if (!emailSignInEnabled(c.env)) throw emailUnavailable();
+    const body = await accountBody(c);
+    onlyFields(body, ["email"]);
+    const email = emailValue(body.email);
+    await admitAuth(c, `email:${email}`, "code-request");
+    // Identical for every address: a fresh browser-bound challenge and a 202.
+    const token = randomToken();
+    const challenge = await challengeId(c.env, token);
+    signInCookie(c, token, CODE_SECONDS);
+    afterResponse(c, issueSignInCode(c, email, challenge), "auth.code_issue_failed");
+    return c.json({ detail: EMAIL_SENT, expires_in_seconds: CODE_SECONDS }, 202);
+  })
+  .post("/email-code/verify", async (c) => {
+    if (!emailSignInEnabled(c.env)) throw emailUnavailable();
+    const body = await accountBody(c);
+    onlyFields(body, ["code"]);
+    const code = typeof body.code === "string" && /^[0-9]{6}$/.test(body.code) ? body.code : null;
+    const token = getCookie(c, SIGN_IN_COOKIE);
+    const challenge = isChallengeToken(token) ? await challengeId(c.env, token) : null;
+    await admitAuth(c, challenge ? `code:${challenge}` : "invalid-code-challenge", "code-verify");
+    const match = code ? await checkSignInCode(c, challenge, code) : null;
+    const user = match ? await c.env.DB.prepare("SELECT * FROM users WHERE id=?").bind(match.userId).first<UserRow>() : null;
+    if (!match || !challenge || !user || user.status !== "active" || user.password_change_required ||
+      user.session_generation !== match.generation || !isEligibleEmail(c.env, user.email)) {
+      await recordAudit(c.env.DB, null, null, "auth.code_invalid");
+      throw invalidCode();
+    }
+    await createSession(c, user, { kind: "code", challenge });
+    signInCookie(c, "", 0);
+    const fresh = await c.env.DB.prepare("SELECT * FROM users WHERE id=?").bind(user.id).first<UserRow>();
+    return c.json(publicUser(fresh ?? user));
+  })
+  .post("/password-reset", async (c) => {
+    if (!passwordResetEnabled(c.env)) throw new HTTPException(503, { message: "Password reset by email is not available" });
+    const body = await accountBody(c);
+    onlyFields(body, ["email"]);
+    const email = emailValue(body.email);
+    await admitAuth(c, `email:${email}`, "reset-request");
+    afterResponse(c, issuePasswordReset(c, email), "auth.reset_issue_failed");
+    return c.json({ detail: EMAIL_SENT }, 202);
+  })
   .post("/login", async (c) => {
     const body = await accountBody(c);
     onlyFields(body, ["email", "proof", "bootstrap_password"]);
@@ -135,8 +234,9 @@ export const authRoutes = new Hono<AppEnv>()
     let user = await c.env.DB.prepare("SELECT * FROM users WHERE email=?").bind(email).first<UserRow>();
     const dummySalt = await credentialSalt(c.env, email);
     const verified = await verifyPasswordProof(c.env, user, proof, dummySalt);
-    if (!user) user = await bootstrap(c, email, proof, initialPassword);
-    else if (!verified || user.status !== "active" || initialPassword !== undefined) user = null;
+    // Bootstrap is also limited to the allowlist, when one is configured.
+    if (!user) user = isEligibleEmail(c.env, email) ? await bootstrap(c, email, proof, initialPassword) : null;
+    else if (!verified || user.status !== "active" || initialPassword !== undefined || !isEligibleEmail(c.env, user.email)) user = null;
     if (!user) {
       await recordAudit(c.env.DB, null, null, "auth.login_invalid");
       throw invalidLogin();
@@ -203,7 +303,7 @@ export const authRoutes = new Hono<AppEnv>()
       WHERE t.token_hash=? AND t.expires_at>? AND u.status IN ('pending','active')`)
       .bind(hash, nowSeconds()).first<UserRow>() : null;
     await admitAuth(c, target ? `token:${hash}` : "invalid-setup-token", "recovery");
-    if (!target) {
+    if (!target || !isEligibleEmail(c.env, target.email)) {
       await recordAudit(c.env.DB, null, null, "auth.setup_invalid");
       throw new HTTPException(400, { message: "Invalid or expired setup link" });
     }

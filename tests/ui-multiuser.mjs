@@ -247,6 +247,21 @@ async function scenario(name, run, width = 1400) {
           remaining_uploads: 5, expires_at: "2099-01-01T00:00:00Z", files: [],
         };
       }
+    } else if (path === "/api/auth/options" && state.emailOptions) {
+      data = state.emailOptions;
+    } else if (path === "/api/auth/email-code" || path === "/api/auth/password-reset") {
+      assert.deepEqual(Object.keys(body), ["email"]);
+      status = 202;
+      data = { detail: "If that email address can sign in, a message is on its way" };
+    } else if (path === "/api/auth/email-code/verify") {
+      assert.deepEqual(Object.keys(body), ["code"]);
+      if (body.code === "012345") {
+        state.identity = state.loginIdentity;
+        data = state.identity;
+      } else {
+        status = 400;
+        data = { detail: "Invalid or expired sign-in code" };
+      }
     } else if (path === "/api/auth/me") {
       data = state.identity || { detail: "Not authenticated" };
       status = state.identity ? 200 : 401;
@@ -432,6 +447,10 @@ async function scenario(name, run, width = 1400) {
           "/api/auth/login",
           "/api/auth/setup-password",
           "/api/auth/password-challenge",
+          "/api/auth/options",
+          "/api/auth/email-code",
+          "/api/auth/email-code/verify",
+          "/api/auth/password-reset",
         ].includes(call.path)
       )
         assert.equal(call.headers["x-expected-user"], undefined);
@@ -776,6 +795,49 @@ try {
     await input.waitFor();
     assert.equal(await input.getAttribute("type"), "password");
     assert.equal(await input.inputValue(), "");
+  });
+
+  await scenario("login page requests a reset link and signs in with an emailed code", async ({ page, state, calls }) => {
+    state.identity = null;
+    state.emailOptions = { password: true, email_code: true, password_reset: true };
+    await page.goto(`${base}/login`);
+    await page.getByRole("button", { name: "Forgot your password?", exact: true }).click();
+    await page.getByLabel("Email", { exact: true }).fill(member.email);
+    await page.getByRole("button", { name: "Email me a reset link", exact: true }).click();
+    await page.getByRole("status").filter({ hasText: "a reset link is on its way" }).waitFor();
+    await page.getByRole("button", { name: "Back to sign in", exact: true }).click();
+    await page.getByRole("button", { name: "Email me a sign-in code", exact: true }).click();
+    assert.equal(await page.getByLabel("Email", { exact: true }).inputValue(), member.email);
+    await page.getByRole("button", { name: "Send sign-in code", exact: true }).click();
+    const code = page.getByLabel("Six-digit code", { exact: true });
+    await code.waitFor();
+    assert.equal(await code.getAttribute("autocomplete"), "one-time-code");
+    assert.equal(await code.getAttribute("inputmode"), "numeric");
+    await code.fill("999999");
+    await page.getByRole("button", { name: "Sign in with code", exact: true }).click();
+    await page.getByRole("alert").filter({ hasText: "invalid or expired" }).waitFor();
+    assert.equal(await code.inputValue(), "");
+    await code.fill("012345");
+    await page.getByRole("button", { name: "Sign in with code", exact: true }).click();
+    await page.getByRole("heading", { name: "Dashboard", exact: true }).waitFor();
+    const posted = calls
+      .filter((call) => ["/api/auth/password-reset", "/api/auth/email-code", "/api/auth/email-code/verify"].includes(call.path))
+      .map((call) => [call.path, call.body]);
+    assert.deepEqual(posted, [
+      ["/api/auth/password-reset", { email: member.email }],
+      ["/api/auth/email-code", { email: member.email }],
+      ["/api/auth/email-code/verify", { code: "999999" }],
+      ["/api/auth/email-code/verify", { code: "012345" }],
+    ]);
+  });
+
+  await scenario("login page offers only passwords when the server has no email sign-in", async ({ page, state }) => {
+    state.identity = null;
+    state.emailOptions = { password: true, email_code: false, password_reset: false };
+    await page.goto(`${base}/login`);
+    await page.getByLabel("Password", { exact: true }).waitFor();
+    assert.equal(await page.getByRole("button", { name: "Email me a sign-in code", exact: true }).count(), 0);
+    assert.equal(await page.getByRole("button", { name: "Forgot your password?", exact: true }).count(), 0);
   });
 
   for (const setup of [false, true]) {

@@ -20,12 +20,18 @@ export function parseUtcDate(dateStr: string): Date {
   return new Date(dateStr);
 }
 
+/** Sign-in and recovery calls run before an identity exists in this tab. */
+const PUBLIC_AUTH_PATHS = [
+  "/auth/login", "/auth/setup-password", "/auth/password-challenge", "/auth/me",
+  "/auth/options", "/auth/email-code", "/auth/email-code/verify", "/auth/password-reset",
+];
+
 async function request<T>(
   path: string,
   options: RequestInit = {},
   actor = getAuthIdentity(),
 ): Promise<T> {
-  const privateRequest = !path.startsWith("/public/") && !["/auth/login", "/auth/setup-password", "/auth/password-challenge", "/auth/me"].includes(path);
+  const privateRequest = !path.startsWith("/public/") && !PUBLIC_AUTH_PATHS.includes(path);
   const identityBound = !path.startsWith("/public/");
   if (identityBound) assertIdentity(actor);
   const headers = new Headers(options.headers);
@@ -118,7 +124,20 @@ async function actorPasswordChallenge(actor: ReturnType<typeof getAuthIdentity>,
   return passwordChallenge({ email: current.email }, actor, signal);
 }
 
+export interface SignInOptions {
+  password: boolean;
+  email_code: boolean;
+  password_reset: boolean;
+}
+
 export const auth = {
+  options: (signal?: AbortSignal) => request<SignInOptions>("/auth/options", { signal }),
+  /** The reply is identical whether or not the address can sign in. */
+  requestCode: (email: string) =>
+    request<{ detail: string; expires_in_seconds: number }>("/auth/email-code", { method: "POST", body: JSON.stringify({ email }) }),
+  verifyCode: (code: string) => request<User>("/auth/email-code/verify", { method: "POST", body: JSON.stringify({ code }) }),
+  requestPasswordReset: (email: string) =>
+    request<{ detail: string }>("/auth/password-reset", { method: "POST", body: JSON.stringify({ email }) }),
   login: async (email: string, password: string) => {
     const actor = getAuthIdentity();
     const challenge = await passwordChallenge({ email }, actor);

@@ -11,6 +11,7 @@ import {
   emailValue, isoNow, nameValue, nowSeconds, onlyFields, publicUser,
   PUBLIC_USER_COLUMNS, randomToken, recordAudit, tokenHash,
 } from "../lib/accounts";
+import { assertEligibleEmail } from "../lib/eligibility";
 
 function roleValue(value: unknown): "admin" | "user" {
   if (value !== "admin" && value !== "user") throw new HTTPException(400, { message: "Invalid role" });
@@ -78,6 +79,7 @@ export const usersRoutes = new Hono<AppEnv>()
     onlyFields(body, ["name", "email", "role"]);
     const name = nameValue(body.name);
     const email = emailValue(body.email);
+    assertEligibleEmail(c.env, email);
     const role = roleValue(body.role ?? "user");
     const id = crypto.randomUUID();
     // A reused email address must not recreate a previous account's proof salt.
@@ -112,6 +114,7 @@ export const usersRoutes = new Hono<AppEnv>()
     if (!target) throw new HTTPException(404, { message: "Account not found" });
     const name = body.name === undefined ? target.name : nameValue(body.name);
     const email = body.email === undefined ? target.email : emailValue(body.email);
+    if (body.email !== undefined) assertEligibleEmail(c.env, email);
     const role = body.role === undefined ? target.role : roleValue(body.role);
     let status = body.status === undefined ? target.status : body.status;
     if (body.status !== undefined && status !== "active" && status !== "disabled") {

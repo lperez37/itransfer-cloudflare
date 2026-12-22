@@ -57,8 +57,13 @@
 		"PUBLIC_ORIGIN": "https://itransfer.example.com",
 		"R2_BUCKET_NAME": "itransfer-files",
 		"DEFAULT_EXPIRY_DAYS": "365",
-		// How long an account login session stays valid.
+		// How long an account login session stays valid (Android and other non-browser clients).
 		"SESSION_MAX_AGE_DAYS": "90",
+		// Shorter lifetime for sessions created in a web browser or installed PWA.
+		"BROWSER_SESSION_MAX_AGE_DAYS": "7",
+		// Optional: addresses allowed to hold accounts, comma separated. Required for
+		// email sign-in codes and self-service reset. Set it in your private config:
+		// "ACCOUNT_EMAIL_ALLOWLIST": "you@example.com, colleague@example.com",
 		// Deleted/expired rows are kept as dashboard history for this many
 		// days, then purged by the hourly cron. 0 keeps history forever.
 		"HISTORY_RETENTION_DAYS": "30"

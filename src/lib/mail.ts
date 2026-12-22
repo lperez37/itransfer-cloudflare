@@ -151,26 +151,52 @@ export async function queueAccountEmail(env: MailEnv, input: AccountEmail): Prom
 export async function queuePlainTextEmail(env: MailEnv, input: {
   email: string; subject: string; text: string; expiresAt: number; idempotencyKey: string;
 }): Promise<MailResult> {
+  return submit(env, input.email, { subject: input.subject, text: input.text },
+    Math.min(Date.now() + 15 * 60_000, input.expiresAt * 1000), input.idempotencyKey,
+    input.subject.length <= 200 && input.text.length <= 50_000);
+}
+
+/** Transactional-mail templates render escaped HTML plus a plain-text part on the
+ * mail service. Each requires that service's per-app permission (sign-in-code is
+ * opt-in) and, for links, an allowlisted HTTPS origin. */
+export type TemplateEmail =
+  | { template: "sign-in-code"; variables: { code: string; expires_in_minutes: number } }
+  | { template: "password-reset"; variables: { reset_url: string; expires_in_minutes: number } };
+
+export async function queueTemplateEmail(env: MailEnv, input: TemplateEmail & {
+  email: string; expiresAt: number; idempotencyKey: string;
+}): Promise<MailResult> {
+  const minutes = input.variables.expires_in_minutes;
+  if (!Number.isInteger(minutes) || minutes < 1 || minutes > 60) return failed("invalid_content");
+  if (input.template === "sign-in-code" && !/^[0-9]{6}$/.test(input.variables.code)) return failed("invalid_content");
+  if (input.template === "password-reset" && !accountSetupUrlPattern.test(input.variables.reset_url)) return failed("invalid_content");
+  // The service caps template queue lifetime at the stated validity. Leave a margin
+  // so an accepted message is never delivered after the code or link expired.
+  const expires = Math.min(input.expiresAt * 1000, Date.now() + minutes * 60_000) - 15_000;
+  return submit(env, input.email, { template: input.template, variables: input.variables }, expires, input.idempotencyKey);
+}
+const accountSetupUrlPattern = /^https:\/\/[^/?#\\\s@]+\/set-password#token=[a-f0-9]{64}$/;
+
+const configured = (env: MailEnv) => !!(env.TRANSACTIONAL_MAIL_API_URL || env.TRANSACTIONAL_MAIL_API_KEY);
+
+async function submit(env: MailEnv, email: string, content: Record<string, unknown>, expires: number,
+  idempotencyKey: string, contentOk = true): Promise<MailResult> {
   const base = httpsOrigin(env.TRANSACTIONAL_MAIL_API_URL);
   const key = env.TRANSACTIONAL_MAIL_API_KEY;
-  if (!env.TRANSACTIONAL_MAIL_API_URL && !key) return { status: "not_configured" };
+  if (!configured(env)) return { status: "not_configured" };
   if (!base || !key || !/^[\x21-\x7e]+$/.test(key)) return failed("invalid_config");
   // Same ASCII mailbox grammar as the service's z.email(), including dotted domain.
-  if (input.email.length > 254 || !/^[\x21-\x7e]+$/.test(input.email) ||
-    !/^(?!\.)(?!.*\.\.)([A-Za-z0-9_'+\-.]*)[A-Za-z0-9_+-]@([A-Za-z0-9][A-Za-z0-9-]*\.)+[A-Za-z]{2,}$/.test(input.email)) return failed("invalid_recipient");
-  if (!/^[A-Za-z0-9._:-]{8,128}$/.test(input.idempotencyKey)) return failed("invalid_request");
-  const now = Date.now();
-  const expires = Math.min(now + 15 * 60_000, input.expiresAt * 1000);
-  if (!Number.isFinite(expires) || expires <= now) return failed("expired");
+  if (email.length > 254 || !/^[\x21-\x7e]+$/.test(email) ||
+    !/^(?!\.)(?!.*\.\.)([A-Za-z0-9_'+\-.]*)[A-Za-z0-9_+-]@([A-Za-z0-9][A-Za-z0-9-]*\.)+[A-Za-z]{2,}$/.test(email)) return failed("invalid_recipient");
+  if (!/^[A-Za-z0-9._:-]{8,128}$/.test(idempotencyKey)) return failed("invalid_request");
+  if (!Number.isFinite(expires) || expires <= Date.now()) return failed("expired");
+  if (!contentOk) return failed("invalid_content");
   try {
-    const mail = { subject: input.subject, text: input.text };
-    if (mail.subject.length > 200 || mail.text.length > 50_000) return failed("invalid_content");
-    const body = JSON.stringify({ to: input.email, ...mail, expires_at: new Date(expires).toISOString() });
+    const body = JSON.stringify({ to: email, ...content, expires_at: new Date(expires).toISOString() });
     if (new TextEncoder().encode(body).byteLength > 65536) return failed("invalid_content");
-    const idem = input.idempotencyKey;
     for (let n = 0; n < 2; n++) {
       try {
-        const result = await attempt(`${base}/v1/emails`, key, idem, body);
+        const result = await attempt(`${base}/v1/emails`, key, idempotencyKey, body);
         // A rejected replay cannot disprove acceptance of the lost first request.
         // A 202 terminal state, identified by its message ID, can resolve it.
         return n > 0 && result.status === "failed" && !result.message_id ? unknown() : result;

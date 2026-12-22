@@ -21,6 +21,7 @@ interface AuthState {
   error: string | null;
   notice: string | null;
   login: (email: string, password: string) => Promise<void>;
+  loginWithCode: (code: string) => Promise<void>;
   logout: () => Promise<void>;
   clearSession: (message?: string, success?: boolean) => void;
   refreshUser: () => Promise<void>;
@@ -159,7 +160,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, [clearSession, invalidate]);
 
-  const login = useCallback(async (email: string, password: string) => {
+  const signIn = useCallback(async (attempt: () => Promise<User>) => {
     const operation = ++generation.current;
     setAuthIdentity(null, true);
     const snapshot = getAuthIdentity();
@@ -167,7 +168,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setError(null);
     setNotice(null);
     try {
-      const u = await auth.login(email, password);
+      const u = await attempt();
       if (
         !active.current ||
         operation !== generation.current ||
@@ -192,6 +193,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (active.current && operation === generation.current) setLoading(false);
     }
   }, []);
+  const login = useCallback(
+    (email: string, password: string) => signIn(() => auth.login(email, password)),
+    [signIn],
+  );
+  const loginWithCode = useCallback(
+    (code: string) => signIn(() => auth.verifyCode(code)),
+    [signIn],
+  );
 
   const logout = useCallback(async () => {
     // Start with the old expected actor, then invalidate immediately so neither
@@ -214,6 +223,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         error,
         notice,
         login,
+        loginWithCode,
         logout,
         clearSession,
         refreshUser,

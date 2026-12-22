@@ -11,7 +11,9 @@ Content-Type: application/json
 
 Errors return `{"detail": "message"}` with an appropriate HTTP status.
 
-**Credential boundary:** `API_BEARER_TOKEN` is a global automation credential, not a per-user token. These endpoints retain global share/request access and global cost reporting. They do not implement session workspace isolation and cannot administer users or create browser sessions. Keep the token with trusted operators, never ordinary workspace users. Bearer-created content is attributed to the bootstrap administrator once bootstrapped; ownerless legacy content is backfilled on bootstrap. Disabling that administrator or revoking browser sessions does not revoke the independent bearer secret; rotate/remove it separately. Workspace headers below apply only to session routes, not `/api/v1/`.
+**Credential boundary:** `API_BEARER_TOKEN` is a global automation credential, not a per-user token. These endpoints retain global share/request access and global cost reporting. They do not implement session workspace isolation and cannot administer users or create browser sessions. Keep the token with trusted operators, never ordinary workspace users. Bearer-created content is attributed to the bootstrap administrator once bootstrapped; ownerless legacy content is backfilled on bootstrap. Disabling that administrator or revoking browser sessions does not revoke the independent bearer secret; rotate/remove it separately.
+
+The bearer token is separate from browser sign-in. It does not expire, is unaffected by `ACCOUNT_EMAIL_ALLOWLIST` and session lifetimes, and is never accepted on browser session routes, just as a browser session is never accepted on `/api/v1/`. The web app neither contains nor sends it. To **rotate**, generate a new value (`openssl rand -hex 32`), install it with `wrangler secret put API_BEARER_TOKEN`, then update every automation client. The old value stops working as soon as the new secret is live. To **revoke**, delete the secret: `/api/v1/` then answers `503`. Workspace headers below apply only to session routes, not `/api/v1/`.
 
 ## Shares
 
@@ -87,7 +89,11 @@ These are **session endpoints**, not bearer API extensions. Mutations require an
 | Endpoint | Body / result |
 |---|---|
 | `POST /api/auth/password-challenge` | Exactly one of `{email}` or `{token}` → `{salt,iterations:600000,bootstrap}`; public salt parameters, no email-account existence flag |
+| `GET /api/auth/options` | `{password:true,email_code,password_reset}`: which sign-in options this server offers |
 | `POST /api/auth/login` | `{email,proof,bootstrap_password?}` → public user and opaque session cookie; raw `bootstrap_password` only for first eligible bootstrap |
+| `POST /api/auth/email-code` | `{email}` → `202 {detail,expires_in_seconds:600}` and an `itransfer_sign_in` challenge cookie, identical for every address; an eligible account receives a six-digit code. `503` when email sign-in is off |
+| `POST /api/auth/email-code/verify` | `{code}` with the challenge cookie → public user and session cookie; `400` for a wrong, used, replaced or expired code. Five guesses per code |
+| `POST /api/auth/password-reset` | `{email}` → `202 {detail}`, identical for every address; an eligible account receives a 30-minute set-password link. `503` when reset by email is off |
 | `GET /api/auth/me` | Current public user; session required |
 | `POST /api/auth/logout` | Revokes only the current session |
 | `POST /api/auth/reauth` | `{proof}` → credential confirmation for this session, valid for five minutes |
@@ -110,7 +116,7 @@ The Worker runs native HKDF-SHA256 to derive a pepper key from `SESSION_SECRET`,
 
 Proofs are **replayable password-equivalent credentials**, not nonce-bound challenge responses. Never log them, place them in URLs or persist them in local/session storage or caches. First-party password setup/change enforces 8–128 characters and common-password rejection in the browser. Normal Worker endpoints can validate only fixed-format 256-bit proof input: they cannot attest password quality or KDF work by malicious clients. Native browser WebCrypto requires HTTPS or a localhost secure context.
 
-`SESSION_SECRET` must be high-entropy material: generate 32 random bytes encoded as 64 hex characters. The runtime's 32-character minimum does not establish entropy. It is coupled to stored verifiers and rate-limit keys; rotation invalidates verifiers and requires controlled resets, not legacy fallback. Sessions remain opaque D1-backed cookies with a **90-day default**, not root-signed cookies. See [root rotation](USER-MANAGEMENT.md#credential-root-and-rotation).
+`SESSION_SECRET` must be high-entropy material: generate 32 random bytes encoded as 64 hex characters. The runtime's 32-character minimum does not establish entropy. It is coupled to stored verifiers and rate-limit keys; rotation invalidates verifiers and requires controlled resets, not legacy fallback. Sessions remain opaque D1-backed cookies, not root-signed cookies: **7 days** by default for browsers and **90 days** for other clients such as the Android app. See [root rotation](USER-MANAGEMENT.md#credential-root-and-rotation).
 
 Challenges have a separate admission policy: IP **120/15 minutes, 400/hour**; identity **60/15 minutes, 200/hour**. Workers Free remains the deployed plan. The isolated hosted checks had no runtime failures but included four requests over **10 ms**, so they do not prove strict CPU-budget compliance. See [release observations](USER-MANAGEMENT.md#release-status-2026-09-08); occasional Free bursts and a short successful production monitor do not guarantee general workload reliability.
 

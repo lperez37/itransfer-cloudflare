@@ -98,3 +98,13 @@ If a security contract fails while production code is being developed, preserve
 the failing assertion and report the actual HTTP response. Do not skip a test,
 mock the Worker implementation, lower PBKDF2 rounds or relax a 403/404 contract
 merely to make the run green.
+
+## Email sign-in, allowlist and access-denial suite
+
+`email-sign-in.test.mjs` covers sign-in codes, self-service reset, the account
+allowlist, browser versus native session lifetimes, and compatibility. It uses
+synthetic `.example.test` addresses and a local mail stub that answers like the
+transactional mail service; no message or code ever leaves the test process. It
+also sweeps every private web and admin route without credentials, with only the
+automation bearer token, and with forged cookies, asserting `401` before any R2
+call, and checks that the web client never references the bearer token.

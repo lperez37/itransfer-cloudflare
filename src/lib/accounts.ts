@@ -147,13 +147,18 @@ export async function recordAudit(db: D1Database, actorId: string | null, target
   await db.prepare("INSERT INTO account_audit(actor_id,target_id,action,detail,created_at) VALUES(?,?,?,?,?)")
     .bind(actorId, targetId, action.slice(0, 100), detail?.slice(0, 500) ?? null, isoNow()).run();
 }
-export type AuthRatePolicy = "login" | "reauth" | "recovery" | "admin" | "challenge";
+export type AuthRatePolicy = "login" | "reauth" | "recovery" | "admin" | "challenge" | "code-request" | "code-verify" | "reset-request";
 const RATE_POLICIES = {
   login: { ip: [30, 100], account: [8, 20] },
   reauth: { ip: [60, 180], account: [20, 60] },
   recovery: { ip: [30, 100], account: [8, 20] },
   admin: { ip: [120, 400], account: [60, 200] },
   challenge: { ip: [120, 400], account: [60, 200] },
+  // Account keys are the typed address (requests) or the browser challenge (verify).
+  // Mail volume has its own per-account hourly/daily quota; each code allows 5 guesses.
+  "code-request": { ip: [10, 30], account: [5, 10] },
+  "reset-request": { ip: [10, 30], account: [5, 10] },
+  "code-verify": { ip: [30, 100], account: [10, 20] },
 } as const;
 
 /** One SQLite statement admits every applicable identity atomically before verification.

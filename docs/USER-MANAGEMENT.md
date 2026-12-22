@@ -30,7 +30,12 @@ The Worker performs **native HKDF + peppered HMAC**, not an account password KDF
 
 **Security boundary:** the Worker accepts only fixed-format 256-bit proofs on normal account endpoints; it cannot attest password quality or that a malicious client performed the required PBKDF2 work. Browser policy is not server enforcement. Only the one-time bootstrap flow receives and validates the raw configured password server-side. A proof is a **replayable password equivalent**, not a nonce-bound response: require TLS and never put proofs in URLs, logs, audit records, caches, localStorage or sessionStorage. Keep them transient within the credential flow.
 
-Sessions are opaque bearer cookies with SHA-256 digests in `user_sessions`; D1 checks account status, expiry and session generation on each authenticated request. Default lifetime is **90 days**, configurable with `SESSION_MAX_AGE_DAYS`. Cookies are HttpOnly, SameSite=Lax and Secure on HTTPS. Old signed cookies are intentionally invalid: users must sign in again.
+Sessions are opaque bearer cookies with SHA-256 digests in `user_sessions`; D1 checks account status, allowlist eligibility, expiry and session generation on each authenticated request. Lifetime depends on the client:
+
+- **Browsers** (the web app and installed PWA) get **7 days** by default, set with `BROWSER_SESSION_MAX_AGE_DAYS` and capped by `SESSION_MAX_AGE_DAYS`. Their cookies are SameSite=Strict. A browser is recognized by the `Sec-Fetch-Site` header, which every current browser sends on its own requests.
+- **Other clients**, including the Android app, keep **90 days** (`SESSION_MAX_AGE_DAYS`) and SameSite=Lax. Omitting the header gains nothing that an Android sign-in does not already get.
+
+Cookies are HttpOnly and Secure on HTTPS. Old signed cookies are intentionally invalid: users must sign in again.
 
 - Logout revokes **only the current session**.
 - Changing a password revokes **all sessions, including the caller**, and all setup links.
@@ -38,9 +43,40 @@ Sessions are opaque bearer cookies with SHA-256 digests in `user_sessions`; D1 c
 - Explicit session revocation increments the generation, protecting against concurrent login based on an older snapshot.
 - Sensitive admin writes require password proof within **five minutes**, tied to the current session. A new login supplies initial proof; later confirm with `/api/auth/reauth`.
 
+## Sign-in by email code and self-service reset
+
+Both are off until the two mail settings and `ACCOUNT_EMAIL_ALLOWLIST` are configured. Reset also needs a valid HTTPS `PUBLIC_ORIGIN`. `GET /api/auth/options` tells the sign-in page which options to show. Password sign-in stays available on the web and is the only method the Android app uses. The implementation is in [`email-sign-in.ts`](../src/lib/email-sign-in.ts).
+
+**Sign-in code.** `POST /api/auth/email-code {email}` always returns the same `202` reply and sets a fresh random `itransfer_sign_in` cookie (HttpOnly, SameSite=Strict, `Path=/api/auth`, 10 minutes). The account lookup and mail run after the response, so neither the reply nor its timing shows whether an account exists. Only an active, allowlisted account without a pending password change receives a code:
+
+- six random digits, valid for **10 minutes**, with at most **five guesses**;
+- at most **ten failed guesses per account per rolling day** across all its codes, after which code sign-in for that account waits for older failures to age out (password sign-in is unaffected);
+- usable once, and only in the browser that holds the matching cookie;
+- replaced by any newer code for the same account;
+- cancelled when sessions are revoked, or the password, email, role or status changes.
+
+D1 stores only HMAC values of the challenge and code, keyed from `SESSION_SECRET` through HKDF (`itransfer/email-sign-in/v1`). `POST /api/auth/email-code/verify {code}` creates the session and consumes the code in one transaction.
+
+**Self-service reset.** `POST /api/auth/password-reset {email}` gives every address the same reply. An eligible account receives a **30-minute**, single-use `/set-password#token=...` link, redeemed on the existing set-password page. Requesting a link signs nobody out. Setting the password revokes every session, setup link and pending code. Pending invitations still need the administrator's welcome link, and administrator-issued resets work as before.
+
+**Mail volume.** Each account can receive at most **3 messages per hour and 8 per day**, codes and resets combined. Unknown and ineligible addresses share one separate bucket, so typos cannot use up a real account's allowance. Request limits are listed under [authentication and rate limits](#authentication-and-rate-limits).
+
+**HTML templates.** Codes use the mail service's `sign-in-code` template and reset links its `password-reset` template. The service renders escaped HTML plus a plain-text part, branded with the app name it stores. `sign-in-code` is opt-in on the mail service: the iTransfer app needs it granted explicitly, and reset links must be on the app's allowed origins. A refused or failed submission is audited as `auth.code_mail_failed` or `auth.reset_mail_failed`, and the code or link is discarded.
+
+## Account allowlist
+
+`ACCOUNT_EMAIL_ALLOWLIST` lists the addresses that may hold accounts, separated by commas or spaces and matched case-insensitively. Keep it in private configuration, such as the `vars` of `wrangler.local.jsonc`, rather than in this public repository. When it is set:
+
+- only listed addresses can sign in by any method, including the first-administrator bootstrap;
+- existing sessions of other accounts stop working on their next request;
+- administrators cannot create accounts for other addresses or change an email to one;
+- other accounts are not deleted or disabled, and their public share and request links keep working. Disable them in **Users** if they should not remain.
+
+An empty value admits nobody. A malformed entry makes the Worker answer every request with `503` until it is fixed. Without the variable, every invited account stays eligible as before, and email sign-in stays off.
+
 ## Transactional email and preferences
 
-Delivery integration is implemented in [`mail.ts`](../src/lib/mail.ts). **Every iTransfer email is plain text only, never HTML.** Mandatory welcome and password-reset submissions ignore optional preferences. Account creation sends only welcome, not an additional invitation email. There is no email-confirmation state or verification message.
+Delivery integration is implemented in [`mail.ts`](../src/lib/mail.ts). **Account and notification emails written by iTransfer are plain text.** The exceptions are sign-in codes and self-service reset links, which use the mail service's HTML templates as described [above](#sign-in-by-email-code-and-self-service-reset). Mandatory welcome and password-reset submissions ignore optional preferences. Account creation sends only welcome, not an additional invitation email. There is no email-confirmation state or verification message.
 
 Own preferences use `GET/PATCH /api/auth/email-preferences`: the active authenticated user is always the target, regardless of workspace view/manage context. Administrators use `GET/PATCH /api/users/{id}/email-preferences`; changes require recent proof. `welcome` and `password_reset` always return `true`; the API rejects changing them.
 
@@ -70,7 +106,7 @@ The service's private source contract (`docs/templates.md` and `docs/integration
 | `alert` | Optional resource-expiry warning contract above, not an invented storage-threshold monitor |
 | `email-verification` | Excluded: no email-confirmation workflow |
 
-**These are semantic mappings, not provider template IDs submitted by iTransfer.** All canonical templates generate both text and HTML, with no format-selection flag. iTransfer therefore intentionally uses permission-gated raw `{to,subject,text,expires_at}`, locally authored plain-text messages and **no `html` field**. The service app needs explicit raw-mail permission; catalog access alone does not prove it.
+**These are semantic mappings, not provider template IDs submitted by iTransfer.** All canonical templates generate both text and HTML, with no format-selection flag. iTransfer therefore intentionally uses permission-gated raw `{to,subject,text,expires_at}`, locally authored plain-text messages and **no `html` field** for these. The service app needs explicit raw-mail permission; catalog access alone does not prove it. Sign-in codes and self-service resets are the exception: they submit `{to,template,variables,expires_at}` for the `sign-in-code` and `password-reset` templates.
 
 Template URL rules enforce allowed HTTPS origins and permit setup-link fragments. Raw text does not get that template-specific origin enforcement: iTransfer checks its configured HTTPS `PUBLIC_ORIGIN` and constructs `/set-password#token=...` itself. Review that intended origin; never accept arbitrary caller links or recipients.
 
@@ -122,6 +158,8 @@ Admission happens atomically before server credential verification. Browser pass
 | Valid recovery capability | 30 / 100 | Separate token identity: 8 / 20 |
 | Invalid/expired recovery | 10 / 30 | Separate invalid-token identity: 8 / 20 |
 | Admin writes | 120 / 400 | Administrator identity: 60 / 200 |
+| Sign-in code or reset request | 10 / 30 | Typed address: 5 / 10 |
+| Sign-in code check | 30 / 100 | Browser challenge: 10 / 20, plus five guesses per code |
 
 Separate namespaces prevent anonymous login exhaustion from consuming authenticated proof or legitimate recovery budgets. IP/email keys are HMAC-pseudonymized using `SESSION_SECRET`. Quota denial returns `429`, `Retry-After: 900` and non-cacheable responses. Login failures are generic; unknown users still run native dummy HMAC verification, not a password KDF. Account bodies must be JSON, at most 8 KiB, with only accepted fields. Unsafe methods require same-origin `Origin`, including unauthenticated challenge/login/setup.
 
@@ -152,7 +190,7 @@ The release below is deployed. This checklist remains the operator procedure for
 2. **Workers Free compatibility is required.** Test complete flows on isolated hosted Free staging with disposable data. Measure Worker CPU separately from browser stretching/wall time and assess cold execution, errors, concurrency and quota behavior against the **10 ms budget**. Record exceedances honestly: the deployed release did not pass a strict all-requests-under-10-ms criterion.
 3. Native server HKDF/HMAC avoids account password stretching on the Worker, but does not establish full-path CPU compliance. Public share/request password handling retains its legacy **100,000-iteration server PBKDF2**; not every password path avoids Worker KDF cost. Occasional Free CPU bursts are allowed, not guaranteed capacity. Review exceedances and reliability risk before rollout without weakening browser PBKDF2 or requiring a plan upgrade. Monitor Free's **100,000 requests/day** and D1 quotas; exhaustion can interrupt service. See measured release observations below.
 4. Establish an operator-controlled D1 backup/restore point and a plan to preserve R2 objects. Verify the intended database/bucket/configuration and backup access. Arrange a maintenance window to prevent old and new binaries serving writes during cutover.
-5. Apply migrations in order **before serving the new application**: [`0004_users.sql`](../migrations/0004_users.sql) adds accounts/ownership/security state; [`0005_cost_usage.sql`](../migrations/0005_cost_usage.sql) adds usage/storage views; [`0006_cost_backfill.sql`](../migrations/0006_cost_backfill.sql) seeds retained usage; [`0007_email_preferences.sql`](../migrations/0007_email_preferences.sql) adds preferences/claims. **0004–0007 are now deployed and immutable. Never edit applied migrations; use a new forward migration for changes.** New installations apply them in order with earlier prerequisites. Do not split trigger SQL naively at semicolons.
+5. Apply migrations in order **before serving the new application**: [`0004_users.sql`](../migrations/0004_users.sql) adds accounts/ownership/security state; [`0005_cost_usage.sql`](../migrations/0005_cost_usage.sql) adds usage/storage views; [`0006_cost_backfill.sql`](../migrations/0006_cost_backfill.sql) seeds retained usage; [`0007_email_preferences.sql`](../migrations/0007_email_preferences.sql) adds preferences/claims; [`0008_email_sign_in.sql`](../migrations/0008_email_sign_in.sql) adds sign-in codes, the sign-in mail quota and a trigger that cancels codes on sensitive account changes. 0008 is additive: code rolled back to an earlier release ignores it. **0004–0007 are now deployed and immutable. Never edit applied migrations; use a new forward migration for changes.** New installations apply them in order with earlier prerequisites. Do not split trigger SQL naively at semicolons.
 6. For a reviewed private configuration, the migration command is `npm run db:migrate:remote -- -c wrangler.local.jsonc`; the subsequent deployment command is `npm run deploy -- -c wrangler.local.jsonc`. These are instructions only; do not run them until the backup, staging benchmark and maintenance checks pass.
 7. Complete the first sign-in with the configured bootstrap credential and any required own-password repair. Verify the administrator, marker and legacy ownership; old cookies must be rejected. Create a second administrator and test recovery, isolation, audited view/manage mode and administrator-only costs.
 
