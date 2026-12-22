@@ -13,7 +13,7 @@ import {
   onlyFields, PASSWORD_ITERATIONS, passwordInput, proofInput, publicUser, randomToken, recordAudit, tokenHash,
   validatePassword, verifyPasswordProof,
 } from "../lib/accounts";
-import { isEligibleEmail } from "../lib/eligibility";
+import { isEligibleEmail, requireAccountsConfigured } from "../lib/eligibility";
 import {
   CODE_SECONDS, SIGN_IN_COOKIE, challengeId, checkSignInCode, emailSignInEnabled, isChallengeToken,
   issuePasswordReset, issueSignInCode, passwordResetEnabled,
@@ -71,12 +71,19 @@ async function bootstrap(c: Context<AppEnv>, email: string, proof: string, passw
   return c.env.DB.prepare("SELECT * FROM users WHERE id=?").bind(id).first<UserRow>();
 }
 
-/** Web browsers always attach the Sec-Fetch-Site metadata header; the Android
- * app (OkHttp) and scripts never do (Node fetch adds only Sec-Fetch-Mode).
- * Browser sessions get the shorter browser lifetime and SameSite=Strict.
- * Omitting the header cannot extend anything an Android sign-in could not get. */
+/** A password sign-in is a browser sign-in when ANY browser signal is present:
+ * - `X-iTransfer-Client: web`, sent by this web app on every API request;
+ * - `Sec-Fetch-Site`, which current browsers attach to their own requests;
+ * - a `Mozilla/` User-Agent, which every browser sends, including older Safari
+ *   without Fetch Metadata.
+ * The Android app (OkHttp, `okhttp/x` User-Agent) sends none of them. Node fetch
+ * adds only Sec-Fetch-Mode, so it is not matched. Leaving all signals out only
+ * yields the native lifetime an Android sign-in already gets; it is not a bypass
+ * of anything a password holder could not otherwise obtain. */
 function browserClient(c: Context<AppEnv>): boolean {
-  return c.req.header("Sec-Fetch-Site") !== undefined;
+  return c.req.header("X-iTransfer-Client") === "web"
+    || c.req.header("Sec-Fetch-Site") !== undefined
+    || /^Mozilla\//.test(c.req.header("User-Agent") ?? "");
 }
 
 type SessionProof = { kind: "password" } | { kind: "code"; challenge: string };
@@ -85,7 +92,8 @@ async function createSession(c: Context<AppEnv>, user: UserRow, proof: SessionPr
   const token = randomToken();
   const hash = await tokenHash(token);
   const now = nowSeconds();
-  const browser = browserClient(c);
+  // Email codes exist only on the web sign-in page: always a browser session.
+  const browser = proof.kind === "code" || browserClient(c);
   const lifetime = browser ? browserSessionMaxAge(c.env) : sessionMaxAge(c.env);
   // A password session is bound to the verified hash; a code session to the
   // still-pending challenge, which this same transaction then consumes.
@@ -148,6 +156,8 @@ export const authRoutes = new Hono<AppEnv>()
     c.header("Pragma", "no-cache");
   })
   .use("*", csrfProtection)
+  // Every account route, including sign-in, recovery and bootstrap, fails closed.
+  .use("*", requireAccountsConfigured)
   .get("/email-preferences", requireSession, async c => c.json(await readEmailPreferences(c.env.DB, c.get("user").id)))
   .patch("/email-preferences", requireSession, async c => c.json(await patchEmailPreferences(c, c.get("user").id)))
   .post("/password-challenge", async (c) => {

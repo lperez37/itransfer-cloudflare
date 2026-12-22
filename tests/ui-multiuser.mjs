@@ -831,6 +831,20 @@ try {
     ]);
   });
 
+  await scenario("login page shows the fail-closed allowlist configuration error", async ({ page, state, calls }) => {
+    state.identity = null;
+    const detail = "Account sign-in is unavailable: the server's ACCOUNT_EMAIL_ALLOWLIST is missing, empty or malformed";
+    state.deny.set("/api/auth/login", { remaining: 1, status: 503, detail, marked: false });
+    await page.goto(`${base}/login`);
+    await page.getByLabel("Email", { exact: true }).fill(member.email);
+    await page.getByLabel("Password", { exact: true }).fill("correct-password");
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await page.getByRole("alert").filter({ hasText: "ACCOUNT_EMAIL_ALLOWLIST" }).waitFor();
+    assert.equal(new URL(page.url()).pathname, "/login");
+    const login = calls.find((call) => call.path === "/api/auth/login");
+    assert.equal(login.headers["x-itransfer-client"], "web");
+  });
+
   await scenario("login page offers only passwords when the server has no email sign-in", async ({ page, state }) => {
     state.identity = null;
     state.emailOptions = { password: true, email_code: false, password_reset: false };

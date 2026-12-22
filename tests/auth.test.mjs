@@ -195,7 +195,7 @@ test('account revoke, disable, role and email changes invalidate every target se
   for (const operation of ['revoke-sessions', 'reset-password', 'disable', 'role', 'email']) {
     const member = await f.user();
     const sessions = [await f.session(member), await f.session(member)];
-    const patch = { disable: { status: 'disabled' }, role: { role: 'admin' }, email: { email: `${member.id}-changed@example.test` } }[operation];
+    const patch = { disable: { status: 'disabled' }, role: { role: 'admin' }, email: { email: 'changed@example.test' } }[operation];
     await json(await f.request(`/api/users/${member.id}${patch ? '' : '/' + operation}`, {
       method: patch ? 'PATCH' : 'POST', cookie, body: patch,
     }));

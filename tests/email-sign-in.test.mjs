@@ -215,8 +215,8 @@ test('email features stay off without mail and an allowlist; CSRF and body rules
   await json(await f.request('/api/auth/email-code/verify', { method: 'POST', body: { code: '123456' } }), 503);
   await json(await f.request('/api/auth/password-reset', { method: 'POST', body: { email: OWNER } }), 503);
 
-  const g = await fixture(t, { bindings: { TRANSACTIONAL_MAIL_API_URL: API, TRANSACTIONAL_MAIL_API_KEY: KEY } });
-  assert.equal((await json(await g.request('/api/auth/options'))).email_code, false, 'mail without an allowlist stays off');
+  const g = await fixture(t, { allowlist: null, bindings: { TRANSACTIONAL_MAIL_API_URL: API, TRANSACTIONAL_MAIL_API_KEY: KEY } });
+  await json(await g.request('/api/auth/options'), 503); // mail without an allowlist: every account route is closed
 
   const h = await fixture(t, { bindings: mailBindings() });
   await json(await h.request('/api/auth/email-code', { method: 'POST', body: { email: OWNER }, headers: { Origin: 'https://evil.example.test' } }), 403);
@@ -280,6 +280,11 @@ test('the allowlist shuts out other accounts while Android, public links and the
   const created = await json(await f.request('/api/users', { method: 'POST', cookie: admin, body: { name: 'Partner', email: PARTNER } }), 201);
   await json(await f.request(`/api/users/${created.user.id}`, { method: 'PATCH', cookie: admin, body: { email: 'renamed@example.test' } }), 400);
   await json(await f.request(`/api/users/${created.user.id}`, { method: 'PATCH', cookie: admin, body: { name: 'Partner Two' } }));
+  // Nor can they send recovery links or reminders to an account outside it.
+  for (const action of ['reset-password', 'invitation']) {
+    await json(await f.request(`/api/users/${outsider.id}/${action}`, { method: 'POST', cookie: admin }), 400);
+  }
+  assert.equal(await f.db.prepare('SELECT COUNT(*) AS n FROM password_tokens WHERE user_id=?').bind(outsider.id).first('n'), 0);
 
   // Public recipients and automation are unaffected, even for an outsider's links.
   const links = await f.content(outsider);
@@ -292,19 +297,101 @@ test('the allowlist shuts out other accounts while Android, public links and the
   void owner;
 });
 
-test('bootstrap is limited to the allowlist, and an invalid allowlist fails closed', async t => {
-  const f = await fixture(t, { bindings: { ACCOUNT_EMAIL_ALLOWLIST: OWNER } });
+test('bootstrap is limited to the allowlist', async t => {
+  const f = await fixture(t, { allowlist: OWNER });
   await json(await f.login(EMAIL), 401);
   assert.equal(await f.db.prepare('SELECT COUNT(*) AS n FROM users').first('n'), 0);
+});
 
-  const empty = await fixture(t, { bindings: { ACCOUNT_EMAIL_ALLOWLIST: '' } });
-  await empty.user({ email: OWNER });
-  await json(await empty.login(OWNER), 401);
+test('a missing, empty or malformed allowlist closes every account route but not public links or automation', async t => {
+  for (const [label, allowlist] of [
+    ['missing', null], ['empty', ''], ['blank', ' , '], ['malformed', 'owner-at-example'], ['partly malformed', `${OWNER}, not-an-address`],
+  ]) {
+    const box = mailbox();
+    const f = await fixture(t, { allowlist, bindings: { TRANSACTIONAL_MAIL_API_URL: API, TRANSACTIONAL_MAIL_API_KEY: KEY }, outbound: box.outbound });
+    const closed = async (method, path, body, cookie) => {
+      const response = await f.request(path, { method, body, cookie, headers: BROWSER });
+      assert.equal(response.status, 503, `${label}: ${method} ${path}`);
+      assert.equal(response.headers.get('Cache-Control'), 'no-store');
+      assert.match((await response.json()).detail, /ACCOUNT_EMAIL_ALLOWLIST is missing, empty or malformed/);
+    };
+    // Bootstrap cannot create the first administrator, even with the right secret.
+    await closed('POST', '/api/auth/login', { email: EMAIL, proof: '0'.repeat(64), bootstrap_password: PASSWORD });
+    assert.equal(await f.db.prepare('SELECT COUNT(*) AS n FROM users').first('n'), 0);
 
-  const broken = await fixture(t, { bindings: { ACCOUNT_EMAIL_ALLOWLIST: 'owner-at-example' } });
-  const response = await broken.request('/health');
-  assert.equal(response.status, 503);
-  assert.match((await response.json()).detail, /ACCOUNT_EMAIL_ALLOWLIST/);
+    const owner = await f.user({ email: OWNER, role: 'admin' });
+    const session = await f.session(owner);
+    const links = await f.content(owner);
+    const hashBefore = await f.db.prepare('SELECT password_hash FROM users WHERE id=?').bind(owner.id).first('password_hash');
+    const token = 'ab'.repeat(32);
+    await f.db.prepare('INSERT INTO password_tokens VALUES(?,?,?,?)').bind(digest(token), owner.id, now() + 3600, now()).run();
+    for (const [method, path, body, cookie] of [
+      ['GET', '/api/auth/options'],
+      ['POST', '/api/auth/password-challenge', { email: OWNER }],
+      ['POST', '/api/auth/login', { email: OWNER, proof: owner.proof }],
+      ['POST', '/api/auth/email-code', { email: OWNER }],
+      ['POST', '/api/auth/email-code/verify', { code: '123456' }],
+      ['POST', '/api/auth/password-reset', { email: OWNER }],
+      ['POST', '/api/auth/password-challenge', { token }],
+      ['POST', '/api/auth/setup-password', { token, proof: '1'.repeat(64) }],
+      ['GET', '/api/auth/me', undefined, session],
+      ['POST', '/api/auth/logout', undefined, session],
+      ['GET', '/api/shares', undefined, session],
+      ['GET', '/api/requests', undefined, session],
+      ['GET', '/api/users', undefined, session],
+      ['POST', '/api/users', { name: 'New', email: OWNER }, session],
+      ['POST', `/api/users/${owner.id}/reset-password`, undefined, session],
+      ['GET', '/api/cost/estimate', undefined, session],
+    ]) await closed(method, path, body, cookie);
+    // Nothing was issued, changed or sent.
+    assert.equal(await f.db.prepare('SELECT COUNT(*) AS n FROM user_sessions').first('n'), 1);
+    assert.equal(await f.db.prepare('SELECT password_hash FROM users WHERE id=?').bind(owner.id).first('password_hash'), hashBefore);
+    assert.equal(await f.db.prepare('SELECT COUNT(*) AS n FROM password_tokens').first('n'), 1, 'the recovery token was not consumed');
+    await settle();
+    assert.equal(box.sent.length, 0);
+
+    // Public recipients, automation and health checks are unaffected.
+    await json(await f.request('/health'));
+    assert.equal((await json(await f.request(`/api/public/shares/${links.share}`))).id, links.share);
+    await json(await f.request(`/api/public/requests/${links.request}`));
+    const listed = await json(await f.request('/api/v1/shares', { headers: { Authorization: `Bearer ${BEARER}` } }));
+    assert.ok(JSON.stringify(listed).includes(links.share), label);
+  }
+});
+
+test('any browser signal gives the browser lifetime; Android, scripts and code sign-in are told apart', async t => {
+  const box = mailbox();
+  const f = await fixture(t, { bindings: mailBindings(), outbound: box.outbound });
+  await f.user({ email: OWNER });
+  const oldSafari = 'Mozilla/5.0 (iPhone; CPU iPhone OS 15_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.6 Mobile/15E148 Safari/604.1';
+  for (const [label, headers, days, sameSite] of [
+    ['Safari 15 without Fetch Metadata', { 'User-Agent': oldSafari }, 7, 'strict'],
+    ['web app header alone', { 'X-iTransfer-Client': 'web', 'User-Agent': 'okhttp/4.12.0' }, 7, 'strict'],
+    ['Fetch Metadata alone', { 'Sec-Fetch-Site': 'same-origin' }, 7, 'strict'],
+    ['Android app (OkHttp)', { 'User-Agent': 'okhttp/4.12.0' }, 90, 'lax'],
+    ['curl script', { 'User-Agent': 'curl/8.5.0' }, 90, 'lax'],
+    ['Node fetch (adds only Sec-Fetch-Mode)', {}, 90, 'lax'],
+  ]) {
+    const response = await f.login(OWNER, PASSWORD, { headers: { ...headers, 'CF-Connecting-IP': `192.0.2.${Math.floor(Math.random() * 200) + 1}` } });
+    await json(response);
+    const cookie = cookieNamed(response, 'itransfer_session');
+    assert.ok(cookie.attrs.includes(`max-age=${days * DAY}`), `${label}: ${cookie.raw}`);
+    assert.ok(cookie.attrs.includes(`samesite=${sameSite}`), label);
+  }
+  // Codes exist only on the web page, so a code session is a browser session whatever it claims.
+  const pending = await requestCode(f, OWNER, { 'User-Agent': 'okhttp/4.12.0' });
+  await waitFor(() => box.sent.length === 1, 'code');
+  const signedIn = await verify(f, pending.cookie, codeOf(box.sent[0]), { 'User-Agent': 'okhttp/4.12.0' });
+  await json(signedIn);
+  assert.ok(cookieNamed(signedIn, 'itransfer_session').attrs.includes(`max-age=${7 * DAY}`));
+
+  // The browser lifetime is configurable and never longer than the general maximum.
+  const short = await fixture(t, { allowlist: OWNER, bindings: { BROWSER_SESSION_MAX_AGE_DAYS: '2' } });
+  await short.user({ email: OWNER });
+  assert.ok(cookieNamed(await short.login(OWNER, PASSWORD, { headers: BROWSER }), 'itransfer_session').attrs.includes(`max-age=${2 * DAY}`));
+  const capped = await fixture(t, { allowlist: OWNER, bindings: { BROWSER_SESSION_MAX_AGE_DAYS: '400', SESSION_MAX_AGE_DAYS: '30' } });
+  await capped.user({ email: OWNER });
+  assert.ok(cookieNamed(await capped.login(OWNER, PASSWORD, { headers: BROWSER }), 'itransfer_session').attrs.includes(`max-age=${30 * DAY}`));
 });
 
 test('every private web and admin route denies unauthenticated and bearer-only requests before storage', async t => {

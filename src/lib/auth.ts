@@ -7,7 +7,7 @@ import type { AppEnv, UserRow } from "../types";
 import { SESSION_COOKIE } from "../types";
 import { timingSafeEqualStr } from "./crypto";
 import { nowSeconds, tokenHash } from "./accounts";
-import { isEligibleEmail } from "./eligibility";
+import { assertAccountsConfigured, isEligibleEmail } from "./eligibility";
 
 export function assertSameOrigin(c: Context<AppEnv>): void {
   if (["GET", "HEAD", "OPTIONS"].includes(c.req.method)) return;
@@ -22,6 +22,8 @@ export const csrfProtection = createMiddleware<AppEnv>(async (c, next) => {
 export const requireSameOrigin = csrfProtection;
 
 async function loadSession(c: Context<AppEnv>): Promise<UserRow | null> {
+  // No valid allowlist means no account is eligible: fail closed with a clear 503.
+  assertAccountsConfigured(c.env);
   const token = getCookie(c, SESSION_COOKIE);
   if (!token || !/^[a-f0-9]{64}$/.test(token)) return null;
   const hash = await tokenHash(token);
@@ -30,7 +32,7 @@ async function loadSession(c: Context<AppEnv>): Promise<UserRow | null> {
     AND u.status='active' AND s.generation=u.session_generation`)
     .bind(hash, nowSeconds()).first<UserRow & { reauth_at: number }>();
   // Accounts outside ACCOUNT_EMAIL_ALLOWLIST lose access at once, including
-  // sessions created before the allowlist was configured.
+  // sessions created before this release or before an allowlist change.
   if (!row || !isEligibleEmail(c.env, row.email)) return null;
   const expectedUser = c.req.header("X-Expected-User");
   if (expectedUser !== undefined && expectedUser !== row.id) {

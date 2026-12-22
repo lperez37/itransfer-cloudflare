@@ -13,6 +13,12 @@ import {
 } from "../lib/accounts";
 import { assertEligibleEmail } from "../lib/eligibility";
 
+/** Recovery links and reminders go only to accounts that may still sign in. */
+async function assertEligibleTarget(c: Context<AppEnv>, id: string): Promise<void> {
+  const target = await c.env.DB.prepare("SELECT email FROM users WHERE id=?").bind(id).first<{ email: string }>();
+  if (target) assertEligibleEmail(c.env, target.email);
+}
+
 function roleValue(value: unknown): "admin" | "user" {
   if (value !== "admin" && value !== "user") throw new HTTPException(400, { message: "Invalid role" });
   return value;
@@ -136,6 +142,7 @@ export const usersRoutes = new Hono<AppEnv>()
   .post("/:id/invitation", async (c) => {
     requireSetupOrigin(c);
     const id = c.req.param("id");
+    await assertEligibleTarget(c, id);
     const allowed = await c.env.DB.prepare(`SELECT u.id FROM users u JOIN user_email_preferences p ON p.user_id=u.id
       WHERE u.id=? AND u.status='pending' AND p.invitation_reminders=1`).bind(id).first();
     if (!allowed) throw new HTTPException(409, { message: "Invitation reminders require a pending account with reminders enabled" });
@@ -167,6 +174,7 @@ export const usersRoutes = new Hono<AppEnv>()
   })
   .post("/:id/reset-password", async (c) => {
     requireSetupOrigin(c);
+    await assertEligibleTarget(c, c.req.param("id"));
     const token = randomToken();
     const hash = await tokenHash(token);
     const now = nowSeconds();

@@ -36,6 +36,8 @@ async function request<T>(
   if (identityBound) assertIdentity(actor);
   const headers = new Headers(options.headers);
   if (!headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+  // Lets the server give sessions the browser lifetime even without Fetch Metadata.
+  headers.set("X-iTransfer-Client", "web");
   if (privateRequest) {
     if (!actor.userId) throw new ApiError(401, "Sign in before continuing.");
     headers.set("X-Expected-User", actor.userId);

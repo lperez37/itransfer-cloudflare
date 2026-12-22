@@ -10,6 +10,11 @@ SESSION_SECRET=change-me
 ADMIN_EMAIL=admin@example.com
 ADMIN_PASSWORD=change-me
 
+# Required: the only addresses that may hold accounts, comma separated, including
+# ADMIN_EMAIL. Missing, empty or malformed closes every account route (503).
+# In production set it in the vars of your private wrangler.local.jsonc.
+ACCOUNT_EMAIL_ALLOWLIST=admin@example.com
+
 # Bearer token for the programmatic /api/v1/ endpoints.
 # Generate with: openssl rand -hex 32. Leave empty to disable the v1 API.
 API_BEARER_TOKEN=

@@ -61,8 +61,10 @@
 		"SESSION_MAX_AGE_DAYS": "90",
 		// Shorter lifetime for sessions created in a web browser or installed PWA.
 		"BROWSER_SESSION_MAX_AGE_DAYS": "7",
-		// Optional: addresses allowed to hold accounts, comma separated. Required for
-		// email sign-in codes and self-service reset. Set it in your private config:
+		// REQUIRED (set it in your private wrangler.local.jsonc, not here): the only
+		// addresses allowed to hold accounts, comma separated, including ADMIN_EMAIL.
+		// Missing, empty or malformed fails closed: account routes answer 503, while
+		// public links and /api/v1 keep working.
 		// "ACCOUNT_EMAIL_ALLOWLIST": "you@example.com, colleague@example.com",
 		// Deleted/expired rows are kept as dashboard history for this many
 		// days, then purged by the hourly cron. 0 keeps history forever.

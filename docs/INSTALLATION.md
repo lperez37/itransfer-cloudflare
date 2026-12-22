@@ -106,6 +106,14 @@ Generate the root (and separately the optional bearer token) on a trusted, unrec
 openssl rand -hex 32
 ```
 
+**Account allowlist (required).** Also add every address that may hold an account, including `ADMIN_EMAIL`, as `ACCOUNT_EMAIL_ALLOWLIST`, separated by commas. For local development put it in `.dev.vars`. For deployment put it in the `vars` of your private `wrangler.local.jsonc`, not the public `wrangler.jsonc`:
+
+```jsonc
+"ACCOUNT_EMAIL_ALLOWLIST": "you@example.com, colleague@example.com"
+```
+
+It is not a secret, but it is personal data. If it is missing, empty or malformed, account sign-in fails closed: every account route, including the first sign-in, answers `503` naming `ACCOUNT_EMAIL_ALLOWLIST`. Public links and the bearer-token API still work. See [account allowlist](USER-MANAGEMENT.md#account-allowlist).
+
 Startup requires nonempty `SESSION_SECRET`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`, with a minimum 32-character root. That validation does **not** prove R2 credentials work; the three R2 values are functionally necessary for transfers. Never put secrets in `--var`, `VITE_*`, source code or public configuration. Root `.dev.vars` is read by local Wrangler, not the frontend Vite bundle; do not copy secrets into frontend environment files.
 
 ## 5. Optional mail: configure now, or use manual links
@@ -152,9 +160,9 @@ For a deliberate later secret change, use the protected interactive prompt, for 
 
 ## 7. First sign-in, users and recovery
 
-1. Open your reviewed HTTPS origin and sign in with the exact `ADMIN_EMAIL`/`ADMIN_PASSWORD` you installed. With empty `users` and no bootstrap marker, this creates the first active administrator. There is no public signup or separate account wizard. Initial bootstrap sends **no welcome/reset email**.
-2. Confirm your identity/role in the UI (or the browser's authenticated `/api/auth/me` response) and that **Users** is available. Browser sessions last **7 days** by default and Android sessions **90 days**. A compliant fresh password avoids the legacy `password_change_required` restriction; if prompted, change your own password and sign in again.
-3. In Users, create a **second administrator**, then a first ordinary **user**, using controlled addresses and confirming your password when prompted. Each starts pending with a **24-hour, single-use** password-setup link. Deliver manual links only through a trusted private channel if mail is absent or fails. The recipient chooses an 8–128-character compliant password and then signs in.
+1. Open your reviewed HTTPS origin and sign in with the exact `ADMIN_EMAIL`/`ADMIN_PASSWORD` you installed. `ADMIN_EMAIL` must be on `ACCOUNT_EMAIL_ALLOWLIST`; a `503` naming the allowlist means it is missing or malformed. With empty `users` and no bootstrap marker, this creates the first active administrator. There is no public signup or separate account wizard. Initial bootstrap sends **no welcome/reset email**.
+2. Confirm your identity/role in the UI (or the browser's authenticated `/api/auth/me` response) and that **Users** is available. Browser sessions last **7 days** by default and Android sessions **90 days** (see [session lifetime](USER-MANAGEMENT.md#invitations-passwords-and-sessions)). A compliant fresh password avoids the legacy `password_change_required` restriction; if prompted, change your own password and sign in again.
+3. In Users, create a **second administrator**, then a first ordinary **user**, using controlled addresses that are on the allowlist and confirming your password when prompted. Each starts pending with a **24-hour, single-use** password-setup link. Deliver manual links only through a trusted private channel if mail is absent or fails. The recipient chooses an 8–128-character compliant password and then signs in.
 4. Setup tokens travel in `/set-password#token=…`; first-party JavaScript captures/removes the fragment and submits the proof/token in the request body. Treat links and proof bodies as passwords: never copy them into logs, screenshots, public tickets or analytics. Browser PBKDF2 uses 600,000 iterations; that work is **not Worker CPU time**.
 5. Test recovery on the controlled ordinary account: an administrator issues a **one-hour** reset link. Issuance immediately revokes **all** target sessions and replaces prior setup links; redemption is single-use. Mail is mandatory when configured, otherwise use the private manual link. Confirm the old sessions no longer work and the user can sign in with the new password.
 

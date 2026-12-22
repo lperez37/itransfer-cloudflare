@@ -13,6 +13,16 @@ export const EMAIL = 'admin@example.test';
 export const SECRET = 'isolated-test-session-secret-not-a-real-credential';
 export const BEARER = 'isolated-test-automation-token';
 export const now = () => Math.floor(Date.now() / 1000);
+/** Account features fail closed without ACCOUNT_EMAIL_ALLOWLIST, so fixtures get a
+ * synthetic allowlist: every fixed test address plus the pool `user()` draws from.
+ * Pass `allowlist: null` to omit it, or a string (or bindings) to replace it. */
+export const ALLOWLISTED_TEST_EMAILS = [
+  EMAIL, 'pat@example.test', 'new@example.test', 'renamed@example.test', 'invited@example.test',
+  'forbidden@example.test', 'unknown@example.test', 'unique@example.test', 'recovery@example.test',
+  'identity-mismatch@example.test', 'blocked@example.test', 'absent@example.test', 'a@example.test',
+  'changed@example.test', 'pát@example.test', ...Array.from({ length: 200 }, (_, n) => `user-${n}@example.test`),
+];
+export const DEFAULT_ALLOWLIST = ALLOWLISTED_TEST_EMAILS.join(',');
 export const digest = token => createHash('sha256').update(token).digest('hex');
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const bundles = new Map();
@@ -34,7 +44,7 @@ export function verifierFor(id, salt, proof, secret = SECRET) {
   return `client-pbkdf2-sha256$600000$${mac}`;
 }
 
-export async function fixture(t, { through, forbidR2 = false, databaseOnly = false, forbidPasswordKdf = false, adminPassword = PASSWORD, bindings = {}, outbound } = {}) {
+export async function fixture(t, { through, forbidR2 = false, databaseOnly = false, forbidPasswordKdf = false, adminPassword = PASSWORD, bindings = {}, outbound, allowlist = DEFAULT_ALLOWLIST } = {}) {
   const bundleKey = JSON.stringify([forbidR2, forbidPasswordKdf]);
   if (!databaseOnly && !bundles.has(bundleKey)) {
     // For authorization-denial tests only, observe and reject *any* bucket call,
@@ -88,7 +98,8 @@ export async function fixture(t, { through, forbidR2 = false, databaseOnly = fal
     bindings: { PUBLIC_ORIGIN: ORIGIN, R2_BUCKET_NAME: 'test-files',
       SESSION_SECRET: SECRET, ADMIN_EMAIL: EMAIL, ADMIN_PASSWORD: adminPassword,
       API_BEARER_TOKEN: BEARER, R2_ACCESS_KEY_ID: 'test-access-key',
-      R2_SECRET_ACCESS_KEY: 'test-secret-key', R2_ACCOUNT_ID: '0'.repeat(32), ...bindings },
+      R2_SECRET_ACCESS_KEY: 'test-secret-key', R2_ACCOUNT_ID: '0'.repeat(32),
+      ...(allowlist === null ? {} : { ACCOUNT_EMAIL_ALLOWLIST: allowlist }), ...bindings },
     // No production networking, including notification and signed-R2 traffic.
     outboundService: request => {
       externalRequests.push(request.url);
@@ -116,7 +127,8 @@ export async function fixture(t, { through, forbidR2 = false, databaseOnly = fal
     return mf.dispatchFetch(ORIGIN + path, { method, headers: h,
       body: body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body) });
   }
-  async function user({ id = randomUUID(), email = `${id}@example.test`, role = 'user', status = 'active', password = PASSWORD,
+  let nextUser = 0;
+  async function user({ id = randomUUID(), email = `user-${nextUser++}@example.test`, role = 'user', status = 'active', password = PASSWORD,
     password_salt = randomBytes(16).toString('hex') } = {}) {
     const at = new Date().toISOString();
     const proof = proofFor(password_salt, password);

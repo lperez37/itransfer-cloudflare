@@ -32,8 +32,15 @@ The Worker performs **native HKDF + peppered HMAC**, not an account password KDF
 
 Sessions are opaque bearer cookies with SHA-256 digests in `user_sessions`; D1 checks account status, allowlist eligibility, expiry and session generation on each authenticated request. Lifetime depends on the client:
 
-- **Browsers** (the web app and installed PWA) get **7 days** by default, set with `BROWSER_SESSION_MAX_AGE_DAYS` and capped by `SESSION_MAX_AGE_DAYS`. Their cookies are SameSite=Strict. A browser is recognized by the `Sec-Fetch-Site` header, which every current browser sends on its own requests.
-- **Other clients**, including the Android app, keep **90 days** (`SESSION_MAX_AGE_DAYS`) and SameSite=Lax. Omitting the header gains nothing that an Android sign-in does not already get.
+- **Browsers** (the web app and installed PWA) get **7 days** by default, set with `BROWSER_SESSION_MAX_AGE_DAYS` and capped by `SESSION_MAX_AGE_DAYS`. Their cookies are SameSite=Strict. A password sign-in counts as a browser sign-in if it carries **any** of these signals:
+  - the `X-iTransfer-Client: web` header, which the web app sends on every API request;
+  - the `Sec-Fetch-Site` header, which current browsers add to their own requests;
+  - a User-Agent starting with `Mozilla/`, which every browser sends, including older Safari without Fetch Metadata.
+
+  Sign-in codes exist only on the web page, so a session from a code is always a browser session.
+- **Other clients**, including the Android app, keep **90 days** (`SESSION_MAX_AGE_DAYS`) and SameSite=Lax. The Android app (OkHttp, User-Agent `okhttp/…`) sends none of the browser signals, and neither do scripts using curl or Node `fetch`. A client that deliberately hides every signal gets only what an Android sign-in already gets.
+
+**Existing sessions are not shortened.** A session keeps the expiry it was given when it was created. Browser sessions created before this release can therefore last up to 90 days from their creation, unless the account is outside the allowlist, the user signs out, or an administrator revokes them. To apply the browser lifetime at once, revoke sessions in **Users** after deploying. This also signs the Android app out, and its user signs in again.
 
 Cookies are HttpOnly and Secure on HTTPS. Old signed cookies are intentionally invalid: users must sign in again.
 
@@ -45,7 +52,7 @@ Cookies are HttpOnly and Secure on HTTPS. Old signed cookies are intentionally i
 
 ## Sign-in by email code and self-service reset
 
-Both are off until the two mail settings and `ACCOUNT_EMAIL_ALLOWLIST` are configured. Reset also needs a valid HTTPS `PUBLIC_ORIGIN`. `GET /api/auth/options` tells the sign-in page which options to show. Password sign-in stays available on the web and is the only method the Android app uses. The implementation is in [`email-sign-in.ts`](../src/lib/email-sign-in.ts).
+Both need the two mail settings in addition to the required `ACCOUNT_EMAIL_ALLOWLIST`; without mail they are off and only password sign-in is offered. Reset also needs a valid HTTPS `PUBLIC_ORIGIN`. `GET /api/auth/options` tells the sign-in page which options to show. Password sign-in stays available on the web and is the only method the Android app uses. The implementation is in [`email-sign-in.ts`](../src/lib/email-sign-in.ts).
 
 **Sign-in code.** `POST /api/auth/email-code {email}` always returns the same `202` reply and sets a fresh random `itransfer_sign_in` cookie (HttpOnly, SameSite=Strict, `Path=/api/auth`, 10 minutes). The account lookup and mail run after the response, so neither the reply nor its timing shows whether an account exists. Only an active, allowlisted account without a pending password change receives a code:
 
@@ -65,14 +72,25 @@ D1 stores only HMAC values of the challenge and code, keyed from `SESSION_SECRET
 
 ## Account allowlist
 
-`ACCOUNT_EMAIL_ALLOWLIST` lists the addresses that may hold accounts, separated by commas or spaces and matched case-insensitively. Keep it in private configuration, such as the `vars` of `wrangler.local.jsonc`, rather than in this public repository. When it is set:
+**`ACCOUNT_EMAIL_ALLOWLIST` is required.** It lists the only addresses that may hold accounts, separated by commas or spaces and matched case-insensitively. Keep it in private configuration, such as the `vars` of `wrangler.local.jsonc`, rather than in this public repository. Include the first administrator's `ADMIN_EMAIL`.
+
+With a valid allowlist:
 
 - only listed addresses can sign in by any method, including the first-administrator bootstrap;
-- existing sessions of other accounts stop working on their next request;
-- administrators cannot create accounts for other addresses or change an email to one;
+- sessions of other accounts stop working on their next request, including sessions created before the allowlist or before an address was removed;
+- administrators cannot create accounts for other addresses, change an email to one, or send a reset link or invitation reminder to an account outside the list;
 - other accounts are not deleted or disabled, and their public share and request links keep working. Disable them in **Users** if they should not remain.
 
-An empty value admits nobody. A malformed entry makes the Worker answer every request with `503` until it is fixed. Without the variable, every invited account stays eligible as before, and email sign-in stays off.
+**It fails closed.** If the allowlist is missing, empty (including only separators) or has any malformed entry, nobody is eligible. Every account route answers `503` with `Account sign-in is unavailable: the server's ACCOUNT_EMAIL_ALLOWLIST is missing, empty or malformed`. That covers sign-in, bootstrap, sign-in codes, self-service and administrator recovery, session checks, workspaces, user administration and cost reports. The Android app shows the same message.
+
+Not affected:
+
+- public share and upload-request links;
+- the bearer-token `/api/v1/` automation API;
+- `/health` and `/ready`;
+- the hourly cleanup.
+
+Fix the configuration and redeploy; no data is changed while it is closed.
 
 ## Transactional email and preferences
 
@@ -191,8 +209,9 @@ The release below is deployed. This checklist remains the operator procedure for
 3. Native server HKDF/HMAC avoids account password stretching on the Worker, but does not establish full-path CPU compliance. Public share/request password handling retains its legacy **100,000-iteration server PBKDF2**; not every password path avoids Worker KDF cost. Occasional Free CPU bursts are allowed, not guaranteed capacity. Review exceedances and reliability risk before rollout without weakening browser PBKDF2 or requiring a plan upgrade. Monitor Free's **100,000 requests/day** and D1 quotas; exhaustion can interrupt service. See measured release observations below.
 4. Establish an operator-controlled D1 backup/restore point and a plan to preserve R2 objects. Verify the intended database/bucket/configuration and backup access. Arrange a maintenance window to prevent old and new binaries serving writes during cutover.
 5. Apply migrations in order **before serving the new application**: [`0004_users.sql`](../migrations/0004_users.sql) adds accounts/ownership/security state; [`0005_cost_usage.sql`](../migrations/0005_cost_usage.sql) adds usage/storage views; [`0006_cost_backfill.sql`](../migrations/0006_cost_backfill.sql) seeds retained usage; [`0007_email_preferences.sql`](../migrations/0007_email_preferences.sql) adds preferences/claims; [`0008_email_sign_in.sql`](../migrations/0008_email_sign_in.sql) adds sign-in codes, the sign-in mail quota and a trigger that cancels codes on sensitive account changes. 0008 is additive: code rolled back to an earlier release ignores it. **0004–0007 are now deployed and immutable. Never edit applied migrations; use a new forward migration for changes.** New installations apply them in order with earlier prerequisites. Do not split trigger SQL naively at semicolons.
-6. For a reviewed private configuration, the migration command is `npm run db:migrate:remote -- -c wrangler.local.jsonc`; the subsequent deployment command is `npm run deploy -- -c wrangler.local.jsonc`. These are instructions only; do not run them until the backup, staging benchmark and maintenance checks pass.
-7. Complete the first sign-in with the configured bootstrap credential and any required own-password repair. Verify the administrator, marker and legacy ownership; old cookies must be rejected. Create a second administrator and test recovery, isolation, audited view/manage mode and administrator-only costs.
+6. Before deploying this release (with migration 0008) or any later one, set a valid `ACCOUNT_EMAIL_ALLOWLIST` in the private configuration, containing every address that must keep access. Without it every account route returns `503` (see [account allowlist](#account-allowlist)). Public links and `/api/v1/` keep working either way.
+7. For a reviewed private configuration, the migration command is `npm run db:migrate:remote -- -c wrangler.local.jsonc`; the subsequent deployment command is `npm run deploy -- -c wrangler.local.jsonc`. These are instructions only; do not run them until the backup, staging benchmark and maintenance checks pass.
+8. Complete the first sign-in with the configured bootstrap credential and any required own-password repair. Verify the administrator, marker and legacy ownership; old cookies must be rejected. Create a second administrator and test recovery, isolation, audited view/manage mode and administrator-only costs.
 
 Treat these migrations as **forward-only**. Prefer a tested forward fix. **Do not restore a pre-user legacy binary against the populated multi-user database:** its global authorization model can bypass workspace isolation. Any full rollback requires an explicitly reviewed, coordinated pre-migration data/application restore under maintenance, sacrificing intervening changes. A D1 restore restores metadata only: it **does not restore deleted R2 bytes**. Account for content cleanup/deletion before promising recoverability.
 

@@ -71,7 +71,7 @@ At the top of either list, pull down and release to refresh. To select multiple 
 - **Shares** - upload files, get a link. Optional title, password, expiry, max downloads.
 - **File requests** - ask others to send you files, with optional password, size limit, upload limit and incremental mode.
 - **Human-friendly URLs** - `your.domain/fox-cat-bear` (3-word animal combos) or random tokens.
-- **Sign-in** - password on web and Android. On the web you can also sign in with a six-digit code sent by email, or email yourself a link to reset a forgotten password. An optional allowlist limits which addresses can hold accounts. [How it works](docs/USER-MANAGEMENT.md#sign-in-by-email-code-and-self-service-reset)
+- **Sign-in** - password on web and Android. On the web you can also sign in with a six-digit code sent by email, or email yourself a link to reset a forgotten password. A required allowlist decides which addresses can hold accounts and fails closed when it is missing. [How it works](docs/USER-MANAGEMENT.md#sign-in-by-email-code-and-self-service-reset)
 - **Private workspaces** - invite-only accounts with `user` and `admin` roles. Users manage their own shares and requests; administrators can explicitly view or manage another workspace with audit attribution.
 - **Account administration** - plain-text welcome mail explains iTransfer and includes a 24-hour setup link; mandatory reset mail includes a one-hour link. Neither can be opted out of. Manual links remain available if submission fails; there is no email-confirmation flow.
 - **Optional email notifications** - default-off transfer notifications with bounded admission and deduplication. See [mail features and status](docs/USER-MANAGEMENT.md#transactional-email-and-preferences) for all five preference contracts.
@@ -95,7 +95,9 @@ Accounts are invite-only. Each person gets a private workspace; public transfer 
 
 **Invite and recover:** in **Users**, add a name, email and role. Mandatory welcome mail explains iTransfer and provides a **24-hour, single-use set-password link**. The recipient chooses a password, then signs in; there is **no separate email-verification step**. Administrators can issue a **one-hour reset link**, which revokes the target's sessions and replaces earlier setup links.
 
-**Email sign-in:** when mail and an [account allowlist](docs/USER-MANAGEMENT.md#account-allowlist) are configured, the web sign-in page also offers **Email me a sign-in code** and **Forgot your password?**. A code has six digits, lasts **10 minutes**, allows five tries and works only in the browser that asked for it. A self-service reset link lasts **30 minutes** and works once. Both replies are the same whether or not an account exists. Browser sessions last **7 days** by default and Android sessions **90 days**. Changing a password signs out every session, including the current one.
+**Account allowlist:** only addresses in the required [`ACCOUNT_EMAIL_ALLOWLIST`](docs/USER-MANAGEMENT.md#account-allowlist) can sign in or be added. If it is missing, empty or malformed, every account route answers `503` until it is fixed. Public share and request links and the automation API keep working.
+
+**Email sign-in:** when mail is configured, the web sign-in page also offers **Email me a sign-in code** and **Forgot your password?**. A code has six digits, lasts **10 minutes**, allows five tries and works only in the browser that asked for it. A self-service reset link lasts **30 minutes** and works once. Both replies are the same whether or not an account exists. Browser sessions last **7 days** by default, in every browser, and Android sessions **90 days**. Sessions created before an upgrade keep their original expiry. Changing a password signs out every session, including the current one.
 
 **View as:** another user's workspace opens **read-only** (downloads are allowed). Changes require explicitly selecting **manage** mode and recent password confirmation. The administrator keeps their own identity: this is delegated access, not impersonation, and access attempts/outcomes are audited.
 
@@ -146,7 +148,7 @@ The guide covers, in order:
 1. Install Node/dependencies and authenticate Wrangler to the intended Cloudflare account.
 2. Create private configuration files and provision D1/R2. Configure the real D1 ID **before** applying all database migrations.
 3. Set the HTTPS origin, R2 CORS, multipart cleanup, and bucket-scoped R2 credentials.
-4. Prepare the first administrator, stable credential root, and optional automation/mail settings in an ignored secret file.
+4. Prepare the first administrator, stable credential root, the required account allowlist, and optional automation/mail settings in ignored private files.
 5. Deploy code and initial secrets together, using the private configuration and minification.
 6. Sign in as the first administrator, add users, and test sharing, private workspaces, and password recovery.
 

@@ -101,6 +101,12 @@ merely to make the run green.
 
 ## Email sign-in, allowlist and access-denial suite
 
+Account features fail closed without `ACCOUNT_EMAIL_ALLOWLIST`, so every fixture
+gets a synthetic allowlist (`DEFAULT_ALLOWLIST` in `helpers/worker.mjs`): the fixed
+test addresses plus `user-0@example.test` … `user-199@example.test`, which
+`user()` assigns in order. Pass `allowlist: null` to omit it or a string to
+replace it.
+
 `email-sign-in.test.mjs` covers sign-in codes, self-service reset, the account
 allowlist, browser versus native session lifetimes, and compatibility. It uses
 synthetic `.example.test` addresses and a local mail stub that answers like the

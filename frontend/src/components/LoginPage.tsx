@@ -25,7 +25,8 @@ const NO_EMAIL_OPTIONS: SignInOptions = { password: true, email_code: false, pas
 
 function failure(err: unknown, fallback: string): string {
   if (err instanceof ApiError && err.status === 429) return "Too many attempts. Wait a few minutes and try again.";
-  if (err instanceof ApiError && err.status === 503) return "This option is not available right now. Use your password.";
+  // A 503 explains itself: an option that is switched off, or account sign-in closed by configuration.
+  if (err instanceof ApiError && err.status === 503) return err.message || "This option is not available right now.";
   return err instanceof ApiError ? err.message : fallback;
 }
 
