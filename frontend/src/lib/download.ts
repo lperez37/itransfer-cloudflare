@@ -1,5 +1,6 @@
 import JSZip from "jszip";
 import type { DownloadResponse } from "./api";
+import { StorageError } from "./failure";
 
 type DownloadFile = DownloadResponse["files"][number];
 
@@ -56,7 +57,7 @@ async function downloadFilesAsZip(files: DownloadFile[], zipFilename: string): P
     files.map(async (file) => {
       const response = await fetch(file.download_url);
       if (!response.ok) {
-        throw new Error(`Failed to download ${file.filename}`);
+        throw new StorageError(`Failed to download ${file.filename}`, response.status);
       }
       return response.blob();
     })
@@ -92,7 +93,7 @@ export async function downloadFiles(
   archiveBaseName = "download"
 ): Promise<void> {
   if (files.length === 0) {
-    throw new Error("No files available to download");
+    throw new StorageError("No files available to download", 404);
   }
 
   if (files.length === 1) {

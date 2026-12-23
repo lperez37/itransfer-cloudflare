@@ -1,5 +1,7 @@
 import { useState, useEffect } from "react";
 import { cost, type CostEstimate } from "../lib/api";
+import { explainFailure } from "../lib/failure";
+import TransferNotice from "./notice/TransferNotice";
 import {
   HardDrive,
   FileText,
@@ -8,7 +10,6 @@ import {
   Download,
   DollarSign,
   Loader2,
-  AlertCircle,
   Database,
   ArrowUpDown,
   Globe,
@@ -44,8 +45,8 @@ export default function CostPage() {
       .then((d) => {
         if (!cancelled) setData(d);
       })
-      .catch(() => {
-        if (!cancelled) setError("Failed to load cost data.");
+      .catch((err) => {
+        if (!cancelled) setError(explainFailure(err, "The cost data didn't load."));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -65,12 +66,9 @@ export default function CostPage() {
 
   if (error || !data) {
     return (
-      <div className="flex items-center justify-center py-20">
-        <div className="text-center">
-          <AlertCircle className="w-10 h-10 text-danger mx-auto mb-3" />
-          <p className="text-text-secondary">{error || "No data available."}</p>
-        </div>
-      </div>
+      <TransferNotice className="mx-auto max-w-lg">
+        <p>{error || "No cost data is available yet."}</p>
+      </TransferNotice>
     );
   }
 

@@ -33,6 +33,10 @@
   width: min(100%, 30rem);
 }
 
+.transfer-page--auth .transfer-page-column:has(> .notice--page) {
+  width: min(100%, 40rem);
+}
+
 .transfer-page-header {
   display: flex;
   align-items: center;
@@ -138,4 +142,10 @@
   padding: 0.25rem 0.625rem;
   border-radius: 0.625rem;
   background: var(--color-surface-light);
+}
+
+/* Beside another action instead of filling the row. */
+.transfer-page-action--fit {
+  width: auto;
+  padding-inline: 1.5rem;
 }

@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { auth } from "../lib/api";
 import PasswordInput from "./PasswordInput";
+import TransferNotice from "./notice/TransferNotice";
+import { explainFailure } from "../lib/failure";
 
 export default function ConfirmPassword({
   title,
@@ -19,6 +21,7 @@ export default function ConfirmPassword({
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [turn, setTurn] = useState(0);
   const active = useRef(true);
   useEffect(() => {
     active.current = true;
@@ -36,7 +39,6 @@ export default function ConfirmPassword({
   async function submit(e: FormEvent) {
     e.preventDefault();
     setBusy(true);
-    setError("");
     try {
       await reauthenticate(password);
       if (!active.current) return;
@@ -44,9 +46,8 @@ export default function ConfirmPassword({
       await onConfirm();
     } catch (err) {
       if (!active.current) return;
-      setError(
-        err instanceof Error ? err.message : "Action failed. Please try again.",
-      );
+      setError(explainFailure(err, "Nothing was changed."));
+      setTurn((n) => n + 1);
     } finally {
       if (active.current) setBusy(false);
     }
@@ -85,11 +86,7 @@ export default function ConfirmPassword({
             onChange={(e) => setPassword(e.target.value)}
           />
         </div>
-        {error && (
-          <p role="alert" className="text-sm text-danger">
-            {error}
-          </p>
-        )}
+        {error && <TransferNotice key={turn}><p>{error}</p></TransferNotice>}
         <div className="flex flex-wrap justify-end gap-3">
           <button
             type="button"

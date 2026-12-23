@@ -1,11 +1,13 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { auth } from "../lib/api";
+import { auth, ApiError } from "../lib/api";
+import { explainFailure } from "../lib/failure";
 import { useAuth } from "../context/AuthContext";
 import logoSvg from "../assets/logo.svg";
 import EmailPreferences from "./EmailPreferences";
 import PasswordInput from "./PasswordInput";
 import TransferCover from "./TransferCover";
+import TransferNotice from "./notice/TransferNotice";
 import "./transfer-page.css";
 
 export default function PasswordPage({ setup = false }: { setup?: boolean }) {
@@ -21,7 +23,14 @@ export default function PasswordPage({ setup = false }: { setup?: boolean }) {
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setErrorText] = useState("");
+  // Counts problems, so the same one is announced again when it comes back.
+  const [turn, setTurn] = useState(0);
+  const [refused, setRefused] = useState(false);
+  const setError = (text: string) => {
+    setErrorText(text);
+    if (text) setTurn((n) => n + 1);
+  };
   const [success, setSuccess] = useState(false);
   useEffect(() => {
     if (!setup) return;
@@ -31,7 +40,8 @@ export default function PasswordPage({ setup = false }: { setup?: boolean }) {
     const replaceToken = () => {
       setToken(new URLSearchParams(window.location.hash.slice(1)).get("token") || "");
       setSuccess(false);
-      setError("");
+      setRefused(false);
+      setErrorText("");
       setPassword("");
       setConfirm("");
       removeFragment();
@@ -42,7 +52,6 @@ export default function PasswordPage({ setup = false }: { setup?: boolean }) {
   }, [setup]);
   async function submit(e: FormEvent) {
     e.preventDefault();
-    setError("");
     if (password !== confirm) {
       setError("The passwords do not match. Please enter them again.");
       return;
@@ -66,15 +75,13 @@ export default function PasswordPage({ setup = false }: { setup?: boolean }) {
         );
         navigate("/login", { replace: true });
       }
+      setErrorText("");
       setPassword("");
       setConfirm("");
       setCurrent("");
     } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : "Could not save your password. Please try again.",
-      );
+      if (setup && err instanceof ApiError && /setup link/i.test(err.message)) setRefused(true);
+      else setError(explainFailure(err, "Your password wasn't saved."));
     } finally {
       setBusy(false);
     }
@@ -97,16 +104,6 @@ export default function PasswordPage({ setup = false }: { setup?: boolean }) {
           </p>
           <Link className="btn-primary transfer-page-action" to="/login">
             Go to sign in
-          </Link>
-        </div>
-      ) : setup && !token ? (
-        <div className="space-y-4">
-          <p role="alert" className="text-text-secondary">
-            This setup link is missing its token. Ask your administrator to
-            send a new single-use link and open it in full.
-          </p>
-          <Link className="btn-secondary transfer-page-action" to="/login">
-            Back to sign in
           </Link>
         </div>
       ) : (
@@ -169,17 +166,7 @@ export default function PasswordPage({ setup = false }: { setup?: boolean }) {
                 disabled={busy}
               />
             </div>
-            {error && (
-              <div role="alert" className={`text-sm text-danger ${setup ? "rounded-xl border border-danger/20 bg-danger/10 px-4 py-3" : ""}`}>
-                <p>{error}</p>
-                {setup && (
-                  <p className="mt-2">
-                    If your link has expired or was already used, contact your
-                    administrator and ask them to send a new link.
-                  </p>
-                )}
-              </div>
-            )}
+            {error && <TransferNotice key={turn}><p>{error}</p></TransferNotice>}
             <button type="submit" className={setup ? "btn-primary transfer-page-action" : "btn-primary"} disabled={busy}>
               {busy
                 ? "Saving password..."
@@ -203,8 +190,25 @@ export default function PasswordPage({ setup = false }: { setup?: boolean }) {
               <span aria-hidden="true">iTransfer</span>
             </div>
           </header>
-          <TransferCover title="Set your password" headingLevel={1} />
-          {passwordPanel}
+          {!success && (refused || !token) ? (
+            <TransferNotice
+              size="page"
+              scene={refused ? "postmarked" : "torn"}
+              title={refused ? "This link has had its turn." : "Half of this link is missing."}
+              actions={<Link className="notice__button" to="/login">Back to sign in</Link>}
+            >
+              <p>
+                {refused
+                  ? "Each link sets a password once and stops working after a while. This one was already used or has expired. Get a new one under \"Forgot your password?\" on the sign-in page, or ask your administrator."
+                  : "The end of the address is what lets you set a password, and it got lost on the way. Open the link from your email again, or copy all of it. If that doesn't help, ask your administrator to send you a new one."}
+              </p>
+            </TransferNotice>
+          ) : (
+            <>
+              <TransferCover title="Set your password" headingLevel={1} />
+              {passwordPanel}
+            </>
+          )}
         </div>
       </main>
     );

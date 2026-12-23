@@ -3,6 +3,8 @@ import { Link, useLocation } from "react-router-dom";
 import { useWorkspace } from "../context/workspace";
 import PasswordInput from "./PasswordInput";
 import TransferCover from "./TransferCover";
+import TransferNotice from "./notice/TransferNotice";
+import { explainFailure } from "../lib/failure";
 import {
   ArrowLeft,
   Loader2,
@@ -80,7 +82,7 @@ export default function CreateRequestPage() {
 
       setRequestLink(`${window.location.origin}/${res.request_id}`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to create request");
+      setError(explainFailure(err, "The request wasn't created."));
     } finally {
       setLoading(false);
     }
@@ -149,11 +151,7 @@ export default function CreateRequestPage() {
         <p className="text-sm text-white">Generate a link for others to upload files to you.</p>
       </TransferCover>
 
-      {error && (
-        <div role="alert" className="workspace-transfer-notice border-danger/25 bg-danger/10 text-danger">
-          {error}
-        </div>
-      )}
+      {error && <TransferNotice tone="request"><p>{error}</p></TransferNotice>}
 
       <form onSubmit={handleSubmit} className="grid gap-4">
         <fieldset disabled={loading} className="grid min-w-0 items-start gap-4 md:grid-cols-2">

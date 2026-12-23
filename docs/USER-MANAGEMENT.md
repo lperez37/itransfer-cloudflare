@@ -81,7 +81,7 @@ With a valid allowlist:
 - administrators cannot create accounts for other addresses, change an email to one, or send a reset link or invitation reminder to an account outside the list;
 - other accounts are not deleted or disabled, and their public share and request links keep working. Disable them in **Users** if they should not remain.
 
-**It fails closed.** If the allowlist is missing, empty (including only separators) or has any malformed entry, nobody is eligible. Every account route answers `503` with `Account sign-in is unavailable: the server's ACCOUNT_EMAIL_ALLOWLIST is missing, empty or malformed`. That covers sign-in, bootstrap, sign-in codes, self-service and administrator recovery, session checks, workspaces, user administration and cost reports. The Android app shows the same message.
+**It fails closed.** If the allowlist is missing, empty (including only separators) or has any malformed entry, nobody is eligible. Every account route answers `503` with `Account sign-in is unavailable: the server's ACCOUNT_EMAIL_ALLOWLIST is missing, empty or malformed`. That covers sign-in, bootstrap, sign-in codes, self-service and administrator recovery, session checks, workspaces, user administration and cost reports. The web sign-in page says that a server setting is missing or wrong and puts this message in the browser console; the Android app shows the message itself.
 
 Not affected:
 

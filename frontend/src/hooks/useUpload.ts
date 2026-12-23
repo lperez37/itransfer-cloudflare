@@ -1,4 +1,5 @@
 import { useState, useCallback, useRef } from "react";
+import { StorageError } from "../lib/failure";
 
 export interface FileProgress {
   loaded: number;
@@ -35,7 +36,7 @@ const RETRY_BASE_MS = 1000;
 // Thrown for failures that will never succeed on retry (e.g. storage CORS not
 // exposing the ETag header). The retry wrapper rethrows these immediately
 // instead of re-uploading the part.
-class NonRetryableUploadError extends Error {}
+class NonRetryableUploadError extends StorageError {}
 
 export function useUpload() {
   const [progress, setProgress] = useState<Map<string, FileProgress>>(
@@ -97,14 +98,14 @@ export function useUpload() {
             resolve();
           } else {
             updateProgress(fileId, { status: "error" });
-            reject(new Error(`Upload failed: ${xhr.status}`));
+            reject(new StorageError(`Upload failed: ${xhr.status}`, xhr.status));
           }
         };
 
         xhr.onerror = () => {
           cleanup();
           updateProgress(fileId, { status: "error" });
-          reject(new Error("Network error during upload"));
+          reject(new StorageError("Network error during upload"));
         };
 
         // xhr.abort() fires 'abort', not 'error'/'load' - settle the promise so
@@ -155,20 +156,21 @@ export function useUpload() {
             if (!etag) {
               reject(
                 new NonRetryableUploadError(
-                  "ETag not exposed by storage CORS config"
+                  "ETag not exposed by storage CORS config",
+                  xhr.status
                 )
               );
               return;
             }
             resolve(etag);
           } else {
-            reject(new Error(`Part upload failed: ${xhr.status}`));
+            reject(new StorageError(`Part upload failed: ${xhr.status}`, xhr.status));
           }
         };
 
         xhr.onerror = () => {
           cleanup();
-          reject(new Error("Network error"));
+          reject(new StorageError("Network error"));
         };
 
         // xhr.abort() fires 'abort', not 'error'/'load' - settle the promise so

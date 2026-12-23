@@ -4,6 +4,9 @@
  * Requires Playwright + Chromium and frontend dependencies. Starts local Vite.
  * Optional: UI_BASE_URL (existing Vite server), PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH.
  * UI_SCREENSHOT_DIR optionally captures final Users/Costs desktop/mobile images.
+ * UI_SHARD=2/3 runs every third scenario on its own port, so parts can run side by side.
+ * UI_ONLY=<regular expression> runs the scenarios whose name matches.
+ * UI_TIMEOUT=<ms> raises the 10 s step limit; the 50 MB uploads need it on a busy machine.
  * Password screenshots default to /tmp/opencode/itransfer-password-toggle;
  * UI_SCREENSHOT_DIR (or SCREENSHOT_DIR) overrides that directory.
  */
@@ -16,7 +19,9 @@ import { resolve } from "node:path";
 import { chromium } from "playwright";
 import { pbkdf2Sync } from "node:crypto";
 
-const base = process.env.UI_BASE_URL || "http://127.0.0.1:5187";
+const [shard, shards] = (process.env.UI_SHARD || "1/1").split("/").map(Number);
+let scenarioNumber = 0;
+const base = process.env.UI_BASE_URL || `http://127.0.0.1:${5186 + shard}`;
 let server;
 let browser;
 let serverOutput = "";
@@ -130,12 +135,14 @@ function deferred() {
 }
 
 async function scenario(name, run, width = 1400) {
+  if (scenarioNumber++ % shards !== shard - 1) return;
+  if (process.env.UI_ONLY && !new RegExp(process.env.UI_ONLY, "i").test(name)) return;
   const context = await browser.newContext({
     viewport: { width, height: 950 },
     serviceWorkers: "block",
   });
   const page = await context.newPage();
-  page.setDefaultTimeout(10000);
+  page.setDefaultTimeout(Number(process.env.UI_TIMEOUT || 10000));
   const calls = [];
   const errors = [];
   const unexpectedRequests = [];
@@ -170,6 +177,15 @@ async function scenario(name, run, width = 1400) {
     publicRequest: false,
   };
   page.on("pageerror", (error) => errors.push(error.message));
+  const pending = new Set();
+  page.on("request", (request) => pending.add(request.url()));
+  // A busy machine can break loads, for instance with ERR_NETWORK_CHANGED when a container starts.
+  const broken = new Set();
+  page.on("requestfinished", (request) => pending.delete(request.url()));
+  page.on("requestfailed", (request) => {
+    pending.delete(request.url());
+    broken.add(request.failure()?.errorText);
+  });
   const matching = (path) => calls.filter((call) => call.path === path);
   await context.route("**/api/**", async (route) => {
     const request = route.request();
@@ -490,6 +506,10 @@ async function scenario(name, run, width = 1400) {
     }
     assert.deepEqual(errors, [], "No browser runtime errors");
     console.log(`PASS ${name}`);
+  } catch (error) {
+    const text = await page.locator("body").innerText({ timeout: 2000 }).catch(() => "no answer from the page");
+    console.error(`FAIL ${name}\n  at ${page.url()}: ${text.replace(/\s+/g, " ").slice(0, 300)}\n  waiting for: ${[...pending].join(", ") || "nothing"}; errors: ${errors.join(", ") || "none"}; failed loads: ${[...broken].join(", ") || "none"}`);
+    throw error;
   } finally {
     for (const hold of state.hold.values()) hold.resolve();
     for (const hold of state.responseHold.values()) hold.resolve();
@@ -755,11 +775,13 @@ try {
         "--host",
         "127.0.0.1",
         "--port",
-        "5187",
+        String(5186 + shard),
         "--strictPort",
       ],
       {
         cwd: fileURLToPath(new URL("../frontend/", import.meta.url)),
+        // Edits to the sources must not reload a page halfway through a scenario.
+        env: { ...process.env, VITE_NO_WATCH: "1" },
         stdio: ["ignore", "pipe", "pipe"],
       },
     );
@@ -832,6 +854,8 @@ try {
   });
 
   await scenario("login page shows the fail-closed allowlist configuration error", async ({ page, state, calls }) => {
+    const logs = [];
+    page.on("console", (message) => logs.push(message.text()));
     state.identity = null;
     const detail = "Account sign-in is unavailable: the server's ACCOUNT_EMAIL_ALLOWLIST is missing, empty or malformed";
     state.deny.set("/api/auth/login", { remaining: 1, status: 503, detail, marked: false });
@@ -839,7 +863,10 @@ try {
     await page.getByLabel("Email", { exact: true }).fill(member.email);
     await page.getByLabel("Password", { exact: true }).fill("correct-password");
     await page.getByRole("button", { name: "Sign in", exact: true }).click();
-    await page.getByRole("alert").filter({ hasText: "ACCOUNT_EMAIL_ALLOWLIST" }).waitFor();
+    // People who sign in get plain words; whoever runs the server finds the setting in the console.
+    await page.getByRole("alert").filter({ hasText: "A setting on the server is missing or wrong." }).waitFor();
+    assert.equal(await page.getByText("ACCOUNT_EMAIL_ALLOWLIST").count(), 0);
+    await until(() => logs.some((line) => line.includes("ACCOUNT_EMAIL_ALLOWLIST")), "The console names the setting");
     assert.equal(new URL(page.url()).pathname, "/login");
     const login = calls.find((call) => call.path === "/api/auth/login");
     assert.equal(login.headers["x-itransfer-client"], "web");
@@ -2130,7 +2157,7 @@ try {
       });
       await panel
         .getByRole("alert")
-        .filter({ hasText: "Preferences unavailable" })
+        .filter({ hasText: "Something broke on our side." })
         .waitFor();
       assert.equal(await panel.getByRole("checkbox").count(), 0);
       assert.equal(
@@ -2172,7 +2199,7 @@ try {
         .click();
       await panel
         .getByRole("alert")
-        .filter({ hasText: "Save failed" })
+        .filter({ hasText: "Something broke on our side." })
         .waitFor();
       assert.equal(
         await panel
@@ -3229,7 +3256,7 @@ try {
         .getByRole("button", { name: "Save password", exact: true })
         .click();
       await page
-        .getByText("Invalid or expired setup link", { exact: true })
+        .getByRole("heading", { name: "This link has had its turn.", exact: true })
         .waitFor();
       // A manually supplied replacement link is opened as a fresh document.
       await page.goto(`${base}/login`);
@@ -3277,7 +3304,9 @@ try {
       await page.getByLabel("Email", { exact: true }).fill(member.email);
       await page.getByLabel("Password", { exact: true }).fill("wrong-password");
       await page.getByRole("button", { name: "Sign in", exact: true }).click();
-      await page.getByText("Invalid credentials", { exact: true }).waitFor();
+      await page
+        .getByText("That email and password don't match. Check both, and the capitals, then try again.", { exact: true })
+        .waitFor();
       await page
         .getByLabel("Password", { exact: true })
         .fill("correct-password");
@@ -3322,7 +3351,7 @@ try {
     state.deny.set("/api/cost/estimate", { remaining: Infinity, status: 500 });
     await page.reload();
     await page
-      .getByText("Failed to load cost data.", { exact: true })
+      .getByText("The cost data didn't load. Something broke on our side. Wait a minute and try again.", { exact: true })
       .waitFor();
   });
 

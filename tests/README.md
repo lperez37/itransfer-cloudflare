@@ -79,9 +79,10 @@ is required.
 | `auth.test.mjs` | Concurrent bootstrap and legacy owner backfill, 90-day cookie, client proofs and account-bound HKDF/HMAC verifiers, challenge contract, raw-password rejection, proof validation, verifier transplant rejection, cross-account reauth denial, salt stability after email change, old-root reset recovery, session generation/expiry/logout, invite/reset fragments, token expiry/replay/concurrent same-proof redemption, recent-auth header, concurrent last-admin demotion |
 | `rate-limit.test.mjs` | Exact login/reauth/recovery/admin/challenge account and IP windows, last-slot concurrency, cross-session user-wide reauth ceiling, login/invalid-recovery exhaustion isolated from legitimate challenges, administration and recovery |
 | `workspace.test.mjs` | Owner-only lists and object access, foreign file/multipart IDs, unchanged R2 objects after denials, expected-user mismatch rejection before creation/storage, admin view versus manage/recent-auth, audit attribution, nonadmin costs/users denial, bearer global costs but no session/user management |
+| `public-links.test.mjs` | One identical `404` (status, headers and body) for links that expired, were removed, hidden, left unfinished or never existed, and the answers the web app uses to tell a used-up link, a password lockout and a rate limit apart |
 | `cost.test.mjs` | Active confirmed storage only, paused storage retained, per-user gross reconciliation, globally applied free tier, 30-day operations window, usage survives content purge, historical migration backfill idempotency |
 
-`ui-multiuser.mjs` belongs to the separate frontend/browser suite and is not
+`ui-multiuser.mjs` and `ui-notices.mjs` belong to the separate frontend/browser suites and are not
 selected by the backend `*.test.mjs` glob.
 
 ## Reporting limitations

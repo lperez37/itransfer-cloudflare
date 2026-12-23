@@ -1,0 +1,360 @@
+/* One look for every error and dead end: the app's paper on its cover colours.
+   Also inlined into the service worker's offline page, so keep it plain CSS. */
+.notice {
+  --notice-ground: #2947af;
+  --notice-tint: #e4e9ff;
+  --notice-shade: #101f5c;
+  --notice-accent: var(--color-primary);
+  overflow-wrap: anywhere;
+}
+
+.notice[data-tone="request"] {
+  --notice-ground: #14594f;
+  --notice-tint: #d9f1e9;
+  --notice-shade: #072d27;
+  --notice-accent: var(--color-accent);
+}
+
+.notice__art {
+  pointer-events: none;
+}
+
+.notice__art text {
+  fill: #fff;
+  font: 600 0.9375rem var(--font-sans);
+  font-variant-numeric: tabular-nums;
+}
+
+.notice [data-shade] {
+  fill: var(--notice-shade);
+  fill-opacity: 0.32;
+}
+
+.notice__title {
+  margin: 0;
+  font-family: var(--font-display);
+  text-wrap: balance;
+}
+
+.notice__title:focus {
+  outline: none;
+}
+
+.notice__sentence {
+  display: inline-block;
+  max-width: 100%;
+}
+
+.notice__body {
+  text-wrap: pretty;
+}
+
+.notice__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1.25rem;
+}
+
+/* ---------- Page: the full drawing ---------- */
+
+.notice--page {
+  --focus-color: #fff;
+  position: relative;
+  container-type: inline-size;
+  overflow: hidden;
+  isolation: isolate;
+  border-radius: 1.5rem;
+  background: var(--notice-ground);
+  color: #fff;
+}
+
+.notice--page .notice__art {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.notice__words {
+  display: flex;
+  box-sizing: border-box;
+  width: 56%;
+  min-height: 21.75rem;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 1.75rem 0 1.75rem clamp(1.125rem, 4.75cqi, 1.875rem);
+}
+
+.notice--page .notice__title {
+  font-size: clamp(2.125rem, 6.4cqi, 2.6875rem);
+  font-weight: 750;
+  line-height: 1.04;
+  letter-spacing: -0.045em;
+  overflow-wrap: break-word;
+  hyphens: auto;
+}
+
+.notice--page .notice__body {
+  margin-top: 0.875rem;
+  color: var(--notice-tint);
+  font-size: 1rem;
+  line-height: 1.5;
+}
+
+.notice--page .notice__actions {
+  margin-top: 1.375rem;
+}
+
+.notice__button {
+  display: inline-flex;
+  min-height: 3.25rem;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  padding: 0.625rem 1.5rem;
+  border: 0;
+  border-radius: 999px;
+  background: #fff;
+  color: var(--notice-ground);
+  font: 600 1rem/1.3 var(--font-display);
+  text-align: center;
+  cursor: pointer;
+  transition: background-color 0.15s;
+}
+
+.notice__button:hover {
+  background: var(--notice-tint);
+}
+
+.notice__button[aria-disabled="true"] {
+  cursor: progress;
+}
+
+/* The answer to "copy a note" keeps its room, so nothing moves when it appears. */
+.notice__said {
+  min-height: 3em;
+  margin-top: 0.625rem;
+  color: var(--notice-tint);
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+
+.notice__said textarea {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  margin-top: 0.5rem;
+  padding: 0.625rem 0.75rem;
+  border: 1px solid color-mix(in srgb, #fff 60%, var(--notice-ground));
+  border-radius: 0.75rem;
+  background: transparent;
+  color: #fff;
+  font: inherit;
+}
+
+/* Narrower than this, the sheet would touch the words. scenes.ts uses the same limit. */
+@container (width < 590px) {
+  .notice__words {
+    width: auto;
+    min-height: 0;
+    padding: 16.375rem 1.125rem 1.125rem;
+  }
+
+  /* The room kept for the answer doubles as the card's bottom margin. */
+  .notice__said {
+    margin-bottom: -0.375rem;
+  }
+}
+
+/* ---------- Address correction ---------- */
+
+.notice-address {
+  container-type: inline-size;
+  display: grid;
+  gap: 0.875rem;
+}
+
+.notice-address__label {
+  display: block;
+  font: 700 1.125rem/1.3 var(--font-display);
+  letter-spacing: -0.02em;
+}
+
+.notice-address__host {
+  display: block;
+  margin-top: 0.375rem;
+  color: var(--color-text-muted);
+  font-size: 0.9375rem;
+}
+
+/* The address is written large, on the plane's own dashed flight line. */
+.notice-address__field {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 3rem;
+  padding: 0.125rem 0 0.25rem;
+  border: 0;
+  border-radius: 0;
+  background:
+    repeating-linear-gradient(90deg, var(--color-border-light) 0 4px, transparent 4px 10px)
+    left bottom / 100% 2px no-repeat;
+  color: var(--color-text-primary);
+  font: 750 clamp(1.25rem, calc(100cqi / (var(--length) * 0.56)), 2.5rem) / 1.2 var(--font-display);
+  letter-spacing: -0.035em;
+}
+
+.notice-address__field:focus {
+  outline: none;
+  background: linear-gradient(var(--color-primary), var(--color-primary)) left bottom / 100% 3px no-repeat;
+}
+
+.notice-address__field[aria-invalid="true"] {
+  background: linear-gradient(var(--color-danger), var(--color-danger)) left bottom / 100% 3px no-repeat;
+}
+
+/* ---------- Card: a failed upload, a wrong password or code ---------- */
+
+.notice--card {
+  display: grid;
+  gap: 1.125rem;
+}
+
+.notice__stage {
+  position: relative;
+  overflow: hidden;
+  border-radius: 1.125rem;
+  background: var(--notice-ground);
+}
+
+.notice--card .notice__art {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.notice--card .notice__title {
+  font-size: clamp(1.3125rem, 4.6vw, 1.5625rem);
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: -0.025em;
+}
+
+.notice--card .notice__body {
+  max-width: 36em;
+  margin-top: 0.375rem;
+  color: var(--color-text-secondary);
+  font-size: 1rem;
+  line-height: 1.5;
+}
+
+.notice--card[data-scene="upload"] .notice__stage {
+  height: 11rem;
+}
+
+.notice--card:is([data-scene="seal"], [data-scene="locked"]) {
+  grid-template-columns: 8.25rem minmax(0, 1fr);
+  align-items: center;
+}
+
+.notice--card:is([data-scene="seal"], [data-scene="locked"]) .notice__stage {
+  height: 7rem;
+}
+
+.notice--card:is([data-scene="seal"], [data-scene="locked"]) .notice__actions {
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 540px) {
+  .notice--card:is([data-scene="seal"], [data-scene="locked"]) {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.875rem;
+  }
+}
+
+/* ---------- Inline: forms and signed-in pages ---------- */
+
+.notice--inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.625rem 0.75rem;
+  padding: 0.75rem;
+  border: 1px solid color-mix(in srgb, var(--notice-accent) 24%, var(--color-border));
+  border-radius: 0.875rem;
+  background: color-mix(in srgb, var(--notice-accent) 7%, var(--color-surface));
+  color: var(--color-text-primary);
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+
+.notice--inline .notice__text {
+  min-width: min(12rem, 100%);
+  flex: 1 1 0;
+}
+
+.notice--inline .notice__title {
+  font: 600 0.9375rem/1.35 var(--font-display);
+}
+
+.notice__chip {
+  display: grid;
+  width: 2.25rem;
+  height: 2.25rem;
+  flex: none;
+  place-items: center;
+  align-self: flex-start;
+  overflow: hidden;
+  border-radius: 0.625rem;
+  background: var(--notice-ground);
+}
+
+.notice__chip svg {
+  width: 1.375rem;
+  height: 1.625rem;
+  transform: rotate(148deg);
+  animation: notice-land 0.45s cubic-bezier(0.3, 1.5, 0.6, 1);
+}
+
+.notice--inline:has(.notice__actions) .notice__chip {
+  align-self: center;
+}
+
+@keyframes notice-land {
+  from {
+    transform: translate(-0.5rem, -0.875rem) rotate(96deg);
+  }
+}
+
+/* A field the last answer rejected. */
+.input-field[aria-invalid="true"]:not(:focus) {
+  border-color: var(--color-danger);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .notice__chip svg {
+    animation: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .notice--page,
+  .notice__stage,
+  .notice__chip,
+  .notice__button {
+    forced-color-adjust: none;
+  }
+
+  .notice--page {
+    --focus-color: #fff;
+  }
+
+  .notice-address__field {
+    border-bottom: 2px solid CanvasText;
+  }
+}

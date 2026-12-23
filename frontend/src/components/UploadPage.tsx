@@ -1,11 +1,17 @@
 import { useState, useMemo, useEffect, useRef } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { useWorkspace } from "../context/workspace";
+import { ApiError } from "../lib/api";
 import { useUpload, type FileProgress } from "../hooks/useUpload";
 import FileDropzone from "./FileDropzone";
 import ProgressBar from "./ProgressBar";
 import PasswordInput from "./PasswordInput";
 import TransferCover from "./TransferCover";
+import TransferNotice from "./notice/TransferNotice";
+import UploadNotice from "./notice/UploadNotice";
+import { english } from "../i18n";
+import { explainFailure, StorageError } from "../lib/failure";
+import { describeUploadFailure, emptyFile, stoppedAt, type UploadFailure } from "../lib/uploadFailure";
 import {
   ArrowLeft,
   Plus,
@@ -64,6 +70,9 @@ interface ResumeState {
   configs: UploadConfig[];
 }
 
+/** What stopped the last upload. A new `turn` shows and announces it again. */
+type Problem = { turn: number } & ({ text: string } | { failure: UploadFailure });
+
 type UploadStep = "select" | "preparing" | "uploading" | "confirming" | "cancelling" | "done";
 
 export default function UploadPage() {
@@ -80,7 +89,8 @@ export default function UploadPage() {
 
   const [step, setStep] = useState<UploadStep>("select");
   const [shareLink, setShareLink] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [problem, setProblem] = useState<Problem | null>(null);
+  const notice = useRef<HTMLDivElement>(null);
   const [copied, setCopied] = useState(false);
   // Maps each local file id to its server-assigned file_id (the key of the
   // useUpload progress Map) so progress is looked up directly, not positionally.
@@ -98,6 +108,16 @@ export default function UploadPage() {
   }, []);
 
   const { uploadFiles, progress, cancel } = useUpload();
+
+  // The notice sits above the form, while the button that led to it is below.
+  useEffect(() => {
+    if (!problem || step !== "select") return;
+    notice.current?.scrollIntoView({ block: "center" });
+    notice.current?.querySelector("button")?.focus({ preventScroll: true });
+  }, [problem, step]);
+
+  const showProblem = (next: { text: string } | { failure: UploadFailure }) =>
+    setProblem((previous) => ({ ...next, turn: (previous?.turn ?? 0) + 1 }));
 
   const totalSize = useMemo(
     () => files.reduce((sum, f) => sum + f.file.size, 0),
@@ -122,8 +142,13 @@ export default function UploadPage() {
 
   const handleCreate = async () => {
     if (files.length === 0 || step !== "select") return;
+    const empty = emptyFile(files.map((f) => f.file));
+    if (empty) {
+      showProblem({ failure: empty });
+      return;
+    }
     const attempt = { cancelled: false };
-    setError(null);
+    let stage: "send" | "confirm" = "send";
     setStep(resume ? "uploading" : "preparing");
 
     try {
@@ -133,6 +158,8 @@ export default function UploadPage() {
       let configs = resume?.configs;
 
       if (!shareId || !configs) {
+        // A failure before the first byte must not show how far the last try got.
+        setFileIdByLocalId(new Map());
         const parsedMax = parseInt(maxDownloads, 10);
         const maxDownloadsValue =
           Number.isFinite(parsedMax) && parsedMax > 0 ? parsedMax : undefined;
@@ -171,16 +198,23 @@ export default function UploadPage() {
       cancellableUpload.current = null;
       if (attempt.cancelled) throw new DOMException("Upload cancelled", "AbortError");
 
+      stage = "confirm";
       setStep("confirming");
       await shares.confirm(shareId);
 
       setShareLink(`${window.location.origin}/${shareId}`);
+      setProblem(null);
       setResume(null);
       setStep("done");
     } catch (err) {
       cancellableUpload.current = null;
-      setError(attempt.cancelled ? "Upload cancelled. Your files are ready to retry."
-        : err instanceof Error ? err.message : "Upload failed");
+      // Storage links last an hour. Once refused they stay refused, so start afresh.
+      if (err instanceof StorageError && err.status === 403) setResume(null);
+      if (attempt.cancelled) showProblem({ text: "Upload cancelled. Your files are ready to retry." });
+      else if (err instanceof Error && (err.constructor === Error || (err instanceof ApiError && err.status < 500 && ![400, 429].includes(err.status)))) {
+        // This app's own words, or an answer about the account or the share.
+        showProblem({ text: explainFailure(err, "Your files weren't shared.") });
+      } else showProblem({ failure: describeUploadFailure(err, files.map((f) => f.file), stage).failure });
       setStep("select");
     }
   };
@@ -214,7 +248,7 @@ export default function UploadPage() {
     setStep("select");
     setShareLink("");
     setCopied(false);
-    setError(null);
+    setProblem(null);
     setResume(null);
     setFileIdByLocalId(new Map());
   };
@@ -330,9 +364,27 @@ export default function UploadPage() {
         <p className="text-sm text-white">Share files securely with a link.</p>
       </TransferCover>
 
-      {error && (
-        <div role="alert" className="workspace-transfer-notice border-danger/25 bg-danger/10 text-danger">
-          {error}
+      {problem && (
+        <div ref={notice} key={problem.turn}>
+          {"text" in problem ? (
+            <TransferNotice><p>{problem.text}</p></TransferNotice>
+          ) : problem.failure.place === "files" ? (
+            <UploadNotice t={english} tone="share" failure={problem.failure} at={null} />
+          ) : (
+            <div className="surface rounded-2xl p-4 sm:p-5">
+              <UploadNotice
+                t={english}
+                tone="share"
+                failure={problem.failure}
+                at={stoppedAt(files.map((f) => ({ file: f.file, progress: progress.get(fileIdByLocalId.get(f.id) ?? "") })))}
+                actions={
+                  <button type="button" onClick={handleCreate} className="btn-primary min-h-13 rounded-full px-6">
+                    {english("notice.upload.again")}
+                  </button>
+                }
+              />
+            </div>
+          )}
         </div>
       )}
 

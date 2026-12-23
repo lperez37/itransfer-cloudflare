@@ -17,6 +17,7 @@
     "typecheck": "tsc --noEmit",
     "test": "node --test --test-concurrency=1 tests/*.test.mjs",
     "test:ui": "node tests/ui-multiuser.mjs",
+    "test:notices": "npm run build:frontend && node tests/ui-notices.mjs",
     "mail:configure": "node scripts/configure-mail.mjs",
     "db:migrate:local": "wrangler d1 migrations apply itransfer --local",
     "db:migrate:remote": "wrangler d1 migrations apply itransfer --remote"

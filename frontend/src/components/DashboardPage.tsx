@@ -10,6 +10,8 @@ import { getRequestStatus, getShareStatus, statusLabels, type TransferStatus } f
 import { useWorkspace } from "../context/workspace";
 import ConfirmTransferDeletion from "./ConfirmTransferDeletion";
 import TransferCover from "./TransferCover";
+import TransferNotice from "./notice/TransferNotice";
+import { explainFailure } from "../lib/failure";
 import {
   Inbox,
   Copy,
@@ -21,7 +23,6 @@ import {
   Loader2,
   ListChecks,
   Plus,
-  AlertCircle,
   RefreshCw,
   Send,
 } from "lucide-react";
@@ -235,7 +236,7 @@ export default function DashboardPage() {
         setShareList(shares);
         setRequestList(requests);
       } catch (err) {
-        if (!cancelled) setError(err instanceof Error ? err.message : "Failed to load data. Please try again.");
+        if (!cancelled) setError(explainFailure(err, "Your transfers didn't load."));
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -251,7 +252,7 @@ export default function DashboardPage() {
     const { type, ids } = confirmDelete;
     const api = type === "share" ? sharesApi : requestsApi;
     const removed = new Set<string>();
-    let firstError: string | null = null;
+    let firstError: unknown = null;
     setError(null);
     setDeleteProgress({ completed: 0, total: ids.length });
     for (const [index, id] of ids.entries()) {
@@ -259,7 +260,7 @@ export default function DashboardPage() {
         await api.purge(id);
         removed.add(id);
       } catch (err) {
-        firstError ??= err instanceof Error ? err.message : "Please try again.";
+        firstError ??= err;
       }
       setDeleteProgress({ completed: index + 1, total: ids.length });
     }
@@ -273,8 +274,9 @@ export default function DashboardPage() {
     }
     if (firstError) {
       const failed = ids.length - removed.size;
-      setError(failed === 1 ? `Could not permanently delete the ${type}. ${firstError}`
-        : `Could not permanently delete ${failed} ${type}s. ${firstError}`);
+      const action = failed === 1 ? `Could not permanently delete the ${type}.` : `Could not permanently delete ${failed} ${type}s.`;
+      const reason = explainFailure(firstError, action);
+      setError(reason.startsWith(action) ? reason : `${action} ${reason}`);
     }
     setConfirmDelete(null);
     setDeleteProgress(null);
@@ -366,8 +368,8 @@ export default function DashboardPage() {
       const api = isShare ? sharesApi : requestsApi;
       const result = await api.download(id);
       await downloadFiles(result.files, title || id);
-    } catch {
-      setError("Download failed.");
+    } catch (err) {
+      setError(explainFailure(err, "The download didn't start."));
     } finally {
       setDownloadingIds((previous) => {
         const next = new Set(previous);
@@ -470,11 +472,9 @@ export default function DashboardPage() {
       )}
 
       {error && (
-        <div role="alert" className="workspace-transfer-notice border-danger/25 bg-danger/10 text-danger">
-          <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-          <p className="min-w-0 flex-1">{error}</p>
-          <button className="btn-secondary min-h-11 text-sm" disabled={loading} onClick={refresh}>Retry</button>
-        </div>
+        <TransferNotice actions={<button className="btn-secondary min-h-11 text-sm" disabled={loading} onClick={refresh}>Retry</button>}>
+          <p>{error}</p>
+        </TransferNotice>
       )}
 
       {!readOnly && !loading && visible.length > 0 && selecting && (

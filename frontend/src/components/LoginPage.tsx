@@ -1,10 +1,12 @@
 import { useState, useEffect, useRef, type FormEvent } from "react";
 import { useAuth } from "../context/AuthContext";
-import { Mail, Lock, Loader2, AlertCircle, KeyRound } from "lucide-react";
+import { Mail, Lock, Loader2, KeyRound } from "lucide-react";
 import logoSvg from "../assets/logo.svg";
 import PasswordInput from "./PasswordInput";
 import TransferCover from "./TransferCover";
+import TransferNotice from "./notice/TransferNotice";
 import { auth, ApiError, type SignInOptions } from "../lib/api";
+import { explainFailure } from "../lib/failure";
 import "./transfer-page.css";
 
 type Mode = "password" | "code-request" | "code-verify" | "reset";
@@ -23,12 +25,8 @@ const INTROS: Record<Mode, string> = {
 };
 const NO_EMAIL_OPTIONS: SignInOptions = { password: true, email_code: false, password_reset: false };
 
-function failure(err: unknown, fallback: string): string {
-  if (err instanceof ApiError && err.status === 429) return "Too many attempts. Wait a few minutes and try again.";
-  // A 503 explains itself: an option that is switched off, or account sign-in closed by configuration.
-  if (err instanceof ApiError && err.status === 503) return err.message || "This option is not available right now.";
-  return err instanceof ApiError ? err.message : fallback;
-}
+/** `sealed` is a wrong password or code. A new `turn` shows and announces a problem again. */
+type Problem = { text: string; sealed: boolean; turn: number };
 
 export default function LoginPage() {
   const { login, loginWithCode, error, notice } = useAuth();
@@ -38,15 +36,19 @@ export default function LoginPage() {
   const [password, setPassword] = useState("");
   const [code, setCode] = useState("");
   const [loading, setLoading] = useState(false);
-  const [localError, setLocalError] = useState<string | null>(null);
+  const [problem, setProblem] = useState<Problem | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const firstField = useRef<HTMLInputElement>(null);
+  const passwordArea = useRef<HTMLDivElement>(null);
+
+  const showProblem = (text: string, sealed = false) =>
+    setProblem((previous) => ({ text, sealed, turn: (previous?.turn ?? 0) + 1 }));
 
   useEffect(() => {
     try {
       const logoutError = sessionStorage.getItem("logout-error");
       if (logoutError) {
-        setLocalError(logoutError);
+        showProblem(logoutError);
         sessionStorage.removeItem("logout-error");
       }
     } catch {
@@ -71,29 +73,39 @@ export default function LoginPage() {
     if (mode !== "password") firstField.current?.focus();
   }, [mode]);
 
+  // Typing again replaces the wrong password; a wrong code is already cleared.
+  useEffect(() => {
+    if (!problem?.sealed) return;
+    const input = passwordArea.current?.querySelector("input") ?? firstField.current;
+    input?.focus();
+    input?.select();
+  }, [problem]);
+
   const show = (next: Mode) => {
     setMode(next);
-    setLocalError(null);
+    setProblem(null);
     setStatus(null);
     setPassword("");
     setCode("");
   };
 
-  const displayError = localError || (mode === "password" ? error : null);
+  // Why the last session ended, until there is something newer to say.
+  const shown: Problem | null = problem ?? (mode === "password" && error ? { text: error, sealed: false, turn: 0 } : null);
 
   const handlePassword = async (e: FormEvent) => {
     e.preventDefault();
     if (!email || !password) {
-      setLocalError("Please enter email and password.");
+      showProblem("Please enter email and password.");
       return;
     }
-    setLocalError(null);
     setLoading(true);
     try {
       await login(email, password);
       // PublicOnlyRoute chooses Account or Dashboard from the returned identity.
-    } catch {
-      // error is set in auth context
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401 && !err.code) {
+        showProblem("That email and password don't match. Check both, and the capitals, then try again.", true);
+      } else showProblem(explainFailure(err, "You're not signed in yet."));
     } finally {
       setLoading(false);
     }
@@ -102,19 +114,19 @@ export default function LoginPage() {
   const sendCode = async (e?: FormEvent) => {
     e?.preventDefault();
     if (!email.trim()) {
-      setLocalError("Please enter your email address.");
+      showProblem("Please enter your email address.");
       return;
     }
-    setLocalError(null);
     setStatus(null);
     setLoading(true);
     try {
       await auth.requestCode(email.trim());
       setCode("");
+      setProblem(null);
       if (mode === "code-verify") setStatus("If that email address can sign in, a new code is on its way.");
       else show("code-verify");
     } catch (err) {
-      setLocalError(failure(err, "Could not request a code. Try again in a moment."));
+      showProblem(explainFailure(err, "No code was requested."));
     } finally {
       setLoading(false);
     }
@@ -123,20 +135,17 @@ export default function LoginPage() {
   const handleCode = async (e: FormEvent) => {
     e.preventDefault();
     if (!/^[0-9]{6}$/.test(code)) {
-      setLocalError("Enter the six-digit code from the email.");
+      showProblem("Enter the six-digit code from the email.");
       return;
     }
-    setLocalError(null);
     setStatus(null);
     setLoading(true);
     try {
       await loginWithCode(code);
     } catch (err) {
-      setLocalError(
-        err instanceof ApiError && err.status === 400
-          ? "That code is invalid or expired. Try again or request a new code."
-          : failure(err, "Could not check your code. Try again in a moment."),
-      );
+      if (err instanceof ApiError && err.status === 400) {
+        showProblem("That code is invalid or expired. Try again or request a new code.", true);
+      } else showProblem(explainFailure(err, "Your code wasn't checked."));
       setCode("");
       firstField.current?.focus();
     } finally {
@@ -147,17 +156,17 @@ export default function LoginPage() {
   const handleReset = async (e: FormEvent) => {
     e.preventDefault();
     if (!email.trim()) {
-      setLocalError("Please enter your email address.");
+      showProblem("Please enter your email address.");
       return;
     }
-    setLocalError(null);
     setStatus(null);
     setLoading(true);
     try {
       await auth.requestPasswordReset(email.trim());
+      setProblem(null);
       setStatus("If that email address can sign in, a reset link is on its way. It expires in 30 minutes.");
     } catch (err) {
-      setLocalError(failure(err, "Could not request a reset link. Try again in a moment."));
+      showProblem(explainFailure(err, "No reset link was requested."));
     } finally {
       setLoading(false);
     }
@@ -209,11 +218,16 @@ export default function LoginPage() {
         </TransferCover>
 
         <div className="transfer-page-panel">
-          {displayError && (
-            <div role="alert" className="mb-5 flex items-start gap-2 rounded-xl border border-danger/20 bg-danger/10 px-4 py-3 text-sm text-danger">
-              <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-              {displayError}
-            </div>
+          {shown && (
+            <TransferNotice
+              key={`${shown.turn}:${shown.text}`}
+              className="mb-5"
+              size={shown.sealed ? "card" : "inline"}
+              scene="seal"
+              title={shown.sealed ? "Still sealed" : undefined}
+            >
+              <p>{shown.text}</p>
+            </TransferNotice>
           )}
 
           {mode === "password" && notice && <p role="status" className="mb-5 text-sm text-success">{notice}</p>}
@@ -226,7 +240,7 @@ export default function LoginPage() {
                 <label htmlFor="login-password" className="mb-1.5 block text-sm font-semibold">
                   Password
                 </label>
-                <div className="relative">
+                <div ref={passwordArea} className="relative">
                   <Lock className="pointer-events-none absolute left-3.5 top-1/2 z-10 size-4 -translate-y-1/2 text-text-muted" aria-hidden="true" />
                   <PasswordInput
                     id="login-password"
@@ -236,6 +250,7 @@ export default function LoginPage() {
                     className="input-field pl-10"
                     placeholder="Enter your password"
                     autoComplete="current-password"
+                    aria-invalid={problem?.sealed || undefined}
                   />
                 </div>
               </div>
@@ -294,6 +309,7 @@ export default function LoginPage() {
                     className="input-field pl-10 font-mono tracking-[0.3em]"
                     placeholder="000000"
                     aria-describedby="login-code-hint"
+                    aria-invalid={problem?.sealed || undefined}
                   />
                 </div>
                 <p id="login-code-hint" className="mt-1.5 text-xs text-text-muted">

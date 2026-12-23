@@ -1,0 +1,27 @@
+/* The few base rules that the app gets from Tailwind and index.css. */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+body,
+p {
+  margin: 0;
+}
+
+body {
+  background: var(--color-background);
+  color: var(--color-text-primary);
+  font: 400 1rem / 1.5 var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+img {
+  display: block;
+}
+
+.notice__button:focus-visible {
+  outline: 2px solid var(--focus-color);
+  outline-offset: 3px;
+}

@@ -1,18 +1,18 @@
-import { useState, useEffect } from "react";
-import { useParams } from "react-router-dom";
-import { publicApi, parseUtcDate, type PublicShare, ApiError } from "../lib/api";
+import { useState, useEffect, useRef } from "react";
+import { publicApi, parseUtcDate, type PublicShare } from "../lib/api";
 import { downloadFiles } from "../lib/download";
+import { logFailure } from "../lib/failure";
 import { useTranslation } from "../i18n";
 import PasswordInput from "./PasswordInput";
 import TransferCover from "./TransferCover";
+import TransferNotice from "./notice/TransferNotice";
+import type { DeadEnd } from "./notice/LinkNotice";
 import {
   Download,
   File as FileIcon,
   Lock,
   Loader2,
-  AlertTriangle,
   Clock,
-  ShieldAlert,
   Check,
   Unlock,
 } from "lucide-react";
@@ -33,97 +33,81 @@ interface UnlockedFile {
   created_at: string;
 }
 
+/** What went wrong with the last try. A new `turn` shows and announces it again. */
+type Problem = { during: "unlock" | "download"; kind: "password" | "locked" | "busy" | "network" | "server"; turn: number };
+
 export default function SharePage({
-  shareId: shareIdProp,
-  initialShare,
-}: { shareId?: string; initialShare?: PublicShare | null } = {}) {
-  const params = useParams<{ id: string }>();
-  const shareId = shareIdProp || params.id;
+  shareId,
+  share,
+  onDeadEnd,
+}: {
+  shareId: string;
+  share: PublicShare;
+  /** The link stopped working while it was open here. */
+  onDeadEnd: (kind: DeadEnd) => void;
+}) {
   const { t, locale } = useTranslation();
-  const [share, setShare] = useState<PublicShare | null>(initialShare ?? null);
-  const [loading, setLoading] = useState(!initialShare);
-  // Store the error *kind*, not a translated string, so the message follows the
-  // active locale and the effect doesn't need `t` as a dependency.
-  const [errorKind, setErrorKind] = useState<"notFound" | "load" | null>(null);
   const [password, setPassword] = useState("");
   const [unlocking, setUnlocking] = useState(false);
   const [unlocked, setUnlocked] = useState(false);
   const [unlockedFiles, setUnlockedFiles] = useState<UnlockedFile[]>([]);
-  const [unlockError, setUnlockError] = useState<string | null>(null);
+  const [problem, setProblem] = useState<Problem | null>(null);
   const [downloading, setDownloading] = useState(false);
-  const [downloadError, setDownloadError] = useState<string | null>(null);
   const [downloadStarted, setDownloadStarted] = useState(false);
+  const passwordArea = useRef<HTMLDivElement>(null);
+
+  const isExpired = parseUtcDate(share.expires_at).getTime() < Date.now();
+  const isExhausted = share.downloads_remaining != null && share.downloads_remaining <= 0;
+  const deadEnd = isExpired ? "expired" : isExhausted ? "limit" : null;
 
   useEffect(() => {
-    if (!shareId) return;
-    // Payload already resolved by the caller (PublicResolver) - no refetch.
-    if (initialShare) {
-      setShare(initialShare);
-      setLoading(false);
+    if (deadEnd) onDeadEnd(deadEnd);
+  }, [deadEnd, onDeadEnd]);
+
+  // After a wrong password, typing again replaces it.
+  useEffect(() => {
+    if (problem?.kind !== "password") return;
+    const input = passwordArea.current?.querySelector("input");
+    input?.focus({ preventScroll: true });
+    input?.select();
+    passwordArea.current?.scrollIntoView({ block: "nearest" });
+  }, [problem]);
+
+  const fail = (during: Problem["during"], err: unknown) => {
+    const kind = logFailure(`Share ${during} failed`, err);
+    if (kind === "gone" || kind === "limit") {
+      // The page knows when this link was due to end; the server's answer doesn't say.
+      onDeadEnd(kind === "gone" && parseUtcDate(share.expires_at).getTime() < Date.now() ? "expired" : kind);
       return;
     }
-    let cancelled = false;
-    setLoading(true);
-    setErrorKind(null);
-    publicApi
-      .getShare(shareId)
-      .then((s) => {
-        if (!cancelled) setShare(s);
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        if (err instanceof ApiError && err.status === 404) {
-          setErrorKind("notFound");
-        } else {
-          setErrorKind("load");
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [shareId, initialShare]);
-
-  const isExpired =
-    share && parseUtcDate(share.expires_at).getTime() < Date.now();
-  const isExhausted =
-    share?.downloads_remaining !== undefined &&
-    share.downloads_remaining !== null &&
-    share.downloads_remaining <= 0;
+    setDownloadStarted(false);
+    // The password no longer fits: show its field again.
+    if (kind === "password" || kind === "locked") setUnlocked(false);
+    setProblem((previous) => ({
+      during,
+      kind: kind === "password" || kind === "locked" || kind === "busy" ? kind
+        : kind === "offline" || kind === "network" ? "network" : "server",
+      turn: (previous?.turn ?? 0) + 1,
+    }));
+  };
 
   const handleUnlock = async () => {
-    if (!shareId || !share || !password) return;
-    setUnlockError(null);
+    if (!password) return;
     setUnlocking(true);
-
     try {
       const res = await publicApi.unlockShare(shareId, password);
       setUnlockedFiles(res.files);
       setUnlocked(true);
+      setProblem(null);
     } catch (err) {
-      if (err instanceof ApiError) {
-        if (err.status === 429) {
-          setUnlockError(t("share.tooManyAttempts"));
-        } else if (err.status === 401 || err.status === 403) {
-          setUnlockError(t("share.wrongPassword"));
-        } else {
-          setUnlockError(err.message);
-        }
-      } else {
-        setUnlockError(t("share.unlockFailed"));
-      }
+      fail("unlock", err);
     } finally {
       setUnlocking(false);
     }
   };
 
   const handleDownload = async () => {
-    if (!shareId || !share) return;
-    setDownloadError(null);
     setDownloading(true);
-
     try {
       const res = await publicApi.download(
         shareId,
@@ -132,57 +116,24 @@ export default function SharePage({
 
       await downloadFiles(res.files, share.title || shareId);
       setDownloadStarted(true);
+      setProblem(null);
     } catch (err) {
-      if (err instanceof ApiError) {
-        if (err.status === 429) {
-          setDownloadError(t("share.tooManyAttempts"));
-        } else if (err.status === 401 || err.status === 403) {
-          setDownloadError(t("share.wrongPassword"));
-        } else {
-          setDownloadError(err.message);
-        }
-      } else {
-        setDownloadError(t("share.downloadFailed"));
-      }
+      fail("download", err);
     } finally {
       setDownloading(false);
     }
   };
 
-  if (loading) {
-    return (
-      <div className="grid min-h-32 place-items-center" aria-busy="true">
-        <Loader2 className="size-8 animate-spin text-primary" aria-hidden="true" />
-      </div>
-    );
-  }
-
-  if (errorKind) {
-    const message =
-      errorKind === "notFound"
-        ? t("share.notFoundDescription")
-        : t("share.loadError");
-    return (
-      <section className="transfer-page-panel text-center">
-        <div className="mx-auto mb-4 grid size-12 place-items-center rounded-xl bg-danger/10 text-danger">
-          <AlertTriangle className="size-6" aria-hidden="true" />
-        </div>
-        <h1 className="text-2xl font-bold">{t("share.notFound")}</h1>
-        <p className="mt-2 text-sm text-text-secondary">{message}</p>
-      </section>
-    );
-  }
-
-  if (!share) return null;
+  if (deadEnd) return null;
 
   // Determine which files to display
   const displayFiles = share.password_required ? unlockedFiles : share.files;
   const needsPassword = share.password_required && !unlocked;
-  const canDownload = !isExpired && !isExhausted && (!share.password_required || unlocked);
+  const canDownload = !share.password_required || unlocked;
   const fileCount = displayFiles.length > 0 ? displayFiles.length : share.file_count;
   const totalBytes = displayFiles.reduce((sum, file) => sum + (file.file_size || 0), 0);
   let expiryDetail: string | undefined;
-  if (share.expires_at && !isExpired) {
+  if (share.expires_at) {
     const expiry = parseUtcDate(share.expires_at);
     const msLeft = expiry.getTime() - Date.now();
     const minsLeft = Math.ceil(msLeft / 60000);
@@ -201,19 +152,6 @@ export default function SharePage({
     <>
       <TransferCover title={share.title || t("share.defaultTitle")} headingLevel={1} />
       <div className="transfer-page-panel grid gap-5">
-        {isExpired && (
-          <div role="status" className="flex items-start gap-2 rounded-xl border border-danger/20 bg-danger/10 px-4 py-3 text-sm text-danger">
-            <Clock className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-            {t("share.expired")}
-          </div>
-        )}
-        {!isExpired && isExhausted && (
-          <div role="status" className="flex items-start gap-2 rounded-xl border border-warning/20 bg-warning/10 px-4 py-3 text-sm text-warning">
-            <ShieldAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-            {t("share.downloadLimit")}
-          </div>
-        )}
-
         <ul className="transfer-page-metadata" role="list">
           <li>
             <span>
@@ -233,51 +171,61 @@ export default function SharePage({
         </ul>
 
         {needsPassword && (
-          <>
-            <div className="flex items-center gap-3 rounded-xl border border-border bg-surface-light px-4 py-3 text-sm text-text-secondary">
-              <div className="grid size-9 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary">
-                <Lock className="size-4.5" aria-hidden="true" />
-              </div>
-              <p>{t("share.lockedFiles", { count: share.file_count })}</p>
-            </div>
-
-            {!isExpired && !isExhausted && (
-              <form className="grid gap-4" onSubmit={(e) => {
-                e.preventDefault();
-                if (!unlocking) void handleUnlock();
-              }}>
-                {unlockError && (
-                  <div role="alert" className="rounded-xl border border-danger/20 bg-danger/10 px-4 py-3 text-sm text-danger">
-                    {unlockError}
-                  </div>
-                )}
-
-                <div>
-                  <label htmlFor="public-share-password" className="mb-1.5 block text-sm font-semibold">
-                    {t("share.password")}
-                  </label>
-                  <PasswordInput
-                    id="public-share-password"
-                    showLabel={t("common.showPassword")}
-                    hideLabel={t("common.hidePassword")}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder={t("share.passwordPlaceholder")}
-                    disabled={unlocking}
-                  />
+          <div ref={passwordArea} className="grid gap-5">
+            {problem?.kind === "password" || problem?.kind === "locked" ? (
+              <TransferNotice
+                key={problem.turn}
+                size="card"
+                scene={problem.kind === "locked" ? "locked" : "seal"}
+                title={t(`notice.${problem.kind}.title`)}
+              >
+                <p>{t(`notice.${problem.kind}.body`)}</p>
+              </TransferNotice>
+            ) : (
+              <div className="flex items-center gap-3 rounded-xl border border-border bg-surface-light px-4 py-3 text-sm text-text-secondary">
+                <div className="grid size-9 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary">
+                  <Lock className="size-4.5" aria-hidden="true" />
                 </div>
-
-                <button type="submit" disabled={unlocking || !password} className="btn-primary transfer-page-action">
-                  {unlocking ? (
-                    <Loader2 className="size-4 shrink-0 animate-spin" aria-hidden="true" />
-                  ) : (
-                    <Unlock className="size-5 shrink-0" aria-hidden="true" />
-                  )}
-                  {t(unlocking ? "share.verifying" : "share.unlock")}
-                </button>
-              </form>
+                <p>{t("share.lockedFiles", { count: share.file_count })}</p>
+              </div>
             )}
-          </>
+
+            <form className="grid gap-4" onSubmit={(e) => {
+              e.preventDefault();
+              if (!unlocking) void handleUnlock();
+            }}>
+              <div>
+                <label htmlFor="public-share-password" className="mb-1.5 block text-sm font-semibold">
+                  {t("share.password")}
+                </label>
+                <PasswordInput
+                  id="public-share-password"
+                  showLabel={t("common.showPassword")}
+                  hideLabel={t("common.hidePassword")}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder={t("share.passwordPlaceholder")}
+                  disabled={unlocking}
+                  aria-invalid={problem?.kind === "password" || undefined}
+                />
+              </div>
+
+              {problem?.during === "unlock" && !["password", "locked"].includes(problem.kind) && (
+                <TransferNotice key={problem.turn}>
+                  {t(problem.kind === "busy" ? "notice.busy.short" : `notice.unlock.${problem.kind}`)}
+                </TransferNotice>
+              )}
+
+              <button type="submit" disabled={unlocking || !password} className="btn-primary transfer-page-action">
+                {unlocking ? (
+                  <Loader2 className="size-4 shrink-0 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Unlock className="size-5 shrink-0" aria-hidden="true" />
+                )}
+                {t(unlocking ? "share.verifying" : "share.unlock")}
+              </button>
+            </form>
+          </div>
         )}
 
         {!needsPassword && displayFiles.length > 0 && (
@@ -296,10 +244,10 @@ export default function SharePage({
           </ul>
         )}
 
-        {downloadError && (
-          <div role="alert" className="rounded-xl border border-danger/20 bg-danger/10 px-4 py-3 text-sm text-danger">
-            {downloadError}
-          </div>
+        {!needsPassword && problem?.during === "download" && (
+          <TransferNotice key={problem.turn}>
+            {t(problem.kind === "busy" ? "notice.busy.short" : `notice.download.${problem.kind}`)}
+          </TransferNotice>
         )}
 
         {downloadStarted && (

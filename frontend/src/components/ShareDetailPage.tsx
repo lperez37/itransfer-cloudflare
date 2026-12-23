@@ -8,6 +8,8 @@ import {
 import { downloadFiles } from "../lib/download";
 import ConfirmTransferDeletion from "./ConfirmTransferDeletion";
 import TransferCover from "./TransferCover";
+import TransferNotice from "./notice/TransferNotice";
+import { explainFailure } from "../lib/failure";
 import { getShareStatus, statusLabels } from "../lib/transferStatus";
 import { useWorkspace } from "../context/workspace";
 import {
@@ -22,7 +24,6 @@ import {
   Globe,
   HardDrive,
   Loader2,
-  AlertCircle,
   Clock,
   Trash2,
 } from "lucide-react";
@@ -83,7 +84,7 @@ export default function ShareDetailPage() {
         const result = await sharesApi.get(shareId);
         if (!cancelled) setShare(result);
       } catch (err) {
-        if (!cancelled) setError(err instanceof Error ? err.message : "Failed to load share.");
+        if (!cancelled) setError(explainFailure(err, "The share didn't load."));
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -105,7 +106,7 @@ export default function ShareDetailPage() {
       if (copyTimeoutRef.current) clearTimeout(copyTimeoutRef.current);
       copyTimeoutRef.current = setTimeout(() => setCopied(false), 2000);
     } catch {
-      setError("Could not copy the share link.");
+      setError("Your browser blocked copying. Open the link and copy it from the address bar.");
     }
   };
 
@@ -118,7 +119,7 @@ export default function ShareDetailPage() {
       setShare((prev) => (prev ? { ...prev, expires_at: res.expires_at } : prev));
       setShowExtend(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to extend share.");
+      setError(explainFailure(err, "The share wasn't extended."));
     } finally {
       setExtending(false);
     }
@@ -132,7 +133,7 @@ export default function ShareDetailPage() {
       const res = await sharesApi.setPaused(id, !share.is_paused);
       setShare((prev) => (prev ? { ...prev, is_paused: res.is_paused } : prev));
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to update share.");
+      setError(explainFailure(err, "The share wasn't changed."));
     } finally {
       setTogglingPause(false);
     }
@@ -146,7 +147,7 @@ export default function ShareDetailPage() {
       await sharesApi.purge(id);
       navigate(dashboard);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to permanently delete share.");
+      setError(explainFailure(err, "The share wasn't deleted."));
       setDeleting(false);
       setConfirmDelete(false);
     }
@@ -158,8 +159,8 @@ export default function ShareDetailPage() {
     try {
       const res = await sharesApi.downloadFile(id, fileId);
       await downloadFiles(res.files, filename);
-    } catch {
-      setError("Download failed.");
+    } catch (err) {
+      setError(explainFailure(err, "The download didn't start."));
     } finally {
       setDownloadingIds((previous) => {
         const next = new Set(previous);
@@ -180,16 +181,17 @@ export default function ShareDetailPage() {
 
   if (!share) {
     return (
-      <div className="surface mx-auto grid max-w-lg justify-items-start gap-3 rounded-2xl p-5">
-        <p role="alert" className="flex items-center gap-2 text-sm text-danger">
-          <AlertCircle className="size-4 shrink-0" aria-hidden="true" />
-          {error || "Share not found."}
-        </p>
-        <div className="flex flex-wrap items-center gap-2">
-          <button onClick={() => setLoadVersion((version) => version + 1)} className="btn-secondary text-sm">Retry</button>
-          <Link to={dashboard} className="workspace-row-action">Back to dashboard</Link>
-        </div>
-      </div>
+      <TransferNotice
+        className="mx-auto max-w-lg"
+        actions={
+          <>
+            <button onClick={() => setLoadVersion((version) => version + 1)} className="btn-secondary text-sm">Retry</button>
+            <Link to={dashboard} className="workspace-row-action">Back to dashboard</Link>
+          </>
+        }
+      >
+        <p>{error || "This share no longer exists."}</p>
+      </TransferNotice>
     );
   }
 
@@ -286,12 +288,7 @@ export default function ShareDetailPage() {
         </div>
       )}
 
-      {error && (
-        <div role="alert" className="workspace-transfer-notice border-danger/25 bg-danger/10 text-danger">
-          <AlertCircle className="size-4 shrink-0" aria-hidden="true" />
-          <p className="min-w-0 flex-1">{error}</p>
-        </div>
-      )}
+      {error && <TransferNotice><p>{error}</p></TransferNotice>}
 
       <dl className="surface grid grid-cols-2 gap-x-4 gap-y-5 rounded-2xl px-4 py-4 sm:grid-cols-4 sm:px-5">
         <StatTile icon={<FileText className="size-4" aria-hidden="true" />} label="Files" value={String(share.file_count)} />

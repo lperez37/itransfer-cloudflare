@@ -8,6 +8,8 @@ import {
 } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import ConfirmPassword from "./ConfirmPassword";
+import TransferNotice from "./notice/TransferNotice";
+import { explainFailure } from "../lib/failure";
 
 const options = [
   { key: "share_downloads", label: "Files downloaded", description: "" },
@@ -80,11 +82,7 @@ export default function EmailPreferences({
       })
       .catch((err) => {
         if (!controller.signal.aborted)
-          setError(
-            err instanceof Error
-              ? err.message
-              : "Could not load email preferences.",
-          );
+          setError(explainFailure(err, "Your email preferences didn't load."));
       })
       .finally(() => {
         if (!controller.signal.aborted) setLoading(false);
@@ -122,11 +120,7 @@ export default function EmailPreferences({
       setNotice("Email preferences saved.");
       setPending(null);
     } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : "Could not save email preferences. Your changes are still here.",
-      );
+      setError(explainFailure(err, "Your email preferences weren't saved. Your changes are still here."));
       throw err;
     } finally {
       setSaving(false);
@@ -193,11 +187,7 @@ export default function EmailPreferences({
           Loading email preferences...
         </p>
       )}
-      {error && (
-        <p role="alert" className="text-sm text-danger">
-          {error}
-        </p>
-      )}
+      {error && <TransferNotice><p>{error}</p></TransferNotice>}
       {!loading && !saved && (
         <button
           type="button"

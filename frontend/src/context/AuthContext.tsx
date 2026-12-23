@@ -182,14 +182,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setAuthIdentity(u.id, true);
       setUser(u);
       channel.current?.postMessage({ type: "login" });
-    } catch (err) {
-      const msg =
-        err instanceof ApiError
-          ? err.message
-          : "Something went wrong. Please try again.";
-      if (active.current && operation === generation.current) setError(msg);
-      throw err;
     } finally {
+      // A failure goes to the sign-in page, which explains it next to its form.
       if (active.current && operation === generation.current) setLoading(false);
     }
   }, []);

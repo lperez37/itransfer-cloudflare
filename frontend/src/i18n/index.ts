@@ -9,8 +9,7 @@ import {
 } from "react";
 import { LOCALES, type Locale, type Translations } from "./types";
 import en from "./locales/en.json";
-
-const STORAGE_KEY = "lang";
+import { detectLanguage, STORAGE_KEY } from "./detect";
 
 const loaders: Record<Exclude<Locale, "en">, () => Promise<{ default: Translations }>> = {
   es: () => import("./locales/es.json"),
@@ -23,22 +22,6 @@ const loaders: Record<Exclude<Locale, "en">, () => Promise<{ default: Translatio
   da: () => import("./locales/da.json"),
   sv: () => import("./locales/sv.json"),
 };
-
-function detectLanguage(): Locale {
-  let stored: string | null = null;
-  try {
-    stored = localStorage.getItem(STORAGE_KEY);
-  } catch {
-    // localStorage may be unavailable (private mode, disabled cookies) - ignore.
-  }
-  if (stored && (LOCALES as readonly string[]).includes(stored)) return stored as Locale;
-
-  const nav = navigator.language || "";
-  const base = nav.split("-")[0].toLowerCase();
-  if ((LOCALES as readonly string[]).includes(base)) return base as Locale;
-
-  return "en";
-}
 
 function resolvePluralSuffix(locale: Locale, count: number): string {
   const rules = new Intl.PluralRules(locale);
@@ -56,10 +39,43 @@ function resolvePluralSuffix(locale: Locale, count: number): string {
   }
 }
 
+export type Translate = (key: string, params?: Record<string, string | number>) => string;
+
+function translate(messages: Translations, locale: Locale, key: string, params?: Record<string, string | number>): string {
+  let resolved = key;
+
+  // Plural resolution: if params has `count`, try suffixed key
+  if (params && "count" in params) {
+    const suffix = resolvePluralSuffix(locale, params.count as number);
+    const pluralKey = key + suffix;
+    if (pluralKey in messages) {
+      resolved = pluralKey;
+    } else if (key + "_other" in messages) {
+      resolved = key + "_other";
+    }
+  }
+
+  let text = messages[resolved] ?? en[resolved as keyof typeof en] ?? key;
+
+  // Interpolate {{var}}. A function keeps "$&" in a file name literal.
+  if (params) {
+    for (const [k, v] of Object.entries(params)) {
+      text = text.replace(new RegExp(`\\{\\{${k}\\}\\}`, "g"), () => String(v));
+    }
+  }
+
+  return text;
+}
+
+/** The public texts in English, for signed-in pages, which are not translated. */
+export const english: Translate = (key, params) => translate(en, "en", key, params);
+
 interface I18nContextValue {
   locale: Locale;
   setLocale: (l: Locale) => void;
-  t: (key: string, params?: Record<string, string | number>) => string;
+  /** False until the first texts are in, so a notice never starts in English and then changes. */
+  ready: boolean;
+  t: Translate;
 }
 
 const I18nContext = createContext<I18nContextValue | null>(null);
@@ -67,6 +83,7 @@ const I18nContext = createContext<I18nContextValue | null>(null);
 export function LanguageProvider({ children }: { children: ReactNode }) {
   const [locale, setLocaleState] = useState<Locale>(detectLanguage);
   const [messages, setMessages] = useState<Translations>(en);
+  const [ready, setReady] = useState(locale === "en");
 
   useEffect(() => {
     if (locale === "en") {
@@ -85,6 +102,9 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
         // Chunk failed to load (network/offline) - fall back to English.
         if (cancelled) return;
         setMessages(en);
+      })
+      .finally(() => {
+        if (!cancelled) setReady(true);
       });
     return () => {
       cancelled = true;
@@ -100,36 +120,9 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
     setLocaleState(l);
   }, []);
 
-  const t = useCallback(
-    (key: string, params?: Record<string, string | number>): string => {
-      let resolved = key;
+  const t = useCallback<Translate>((key, params) => translate(messages, locale, key, params), [messages, locale]);
 
-      // Plural resolution: if params has `count`, try suffixed key
-      if (params && "count" in params) {
-        const suffix = resolvePluralSuffix(locale, params.count as number);
-        const pluralKey = key + suffix;
-        if (pluralKey in messages) {
-          resolved = pluralKey;
-        } else if (key + "_other" in messages) {
-          resolved = key + "_other";
-        }
-      }
-
-      let text = messages[resolved] ?? en[resolved as keyof typeof en] ?? key;
-
-      // Interpolate {{var}}
-      if (params) {
-        for (const [k, v] of Object.entries(params)) {
-          text = text.replace(new RegExp(`\\{\\{${k}\\}\\}`, "g"), String(v));
-        }
-      }
-
-      return text;
-    },
-    [messages, locale]
-  );
-
-  return createElement(I18nContext.Provider, { value: { locale, setLocale, t } }, children);
+  return createElement(I18nContext.Provider, { value: { locale, setLocale, ready, t } }, children);
 }
 
 export function useTranslation() {

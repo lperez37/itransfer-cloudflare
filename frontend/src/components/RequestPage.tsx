@@ -1,22 +1,22 @@
-import { useState, useEffect } from "react";
-import { useParams } from "react-router-dom";
+import { useState, useEffect, useRef } from "react";
 import {
   publicApi,
   parseUtcDate,
   type PublicRequest,
   type FileInit,
-  ApiError,
 } from "../lib/api";
+import { describeUploadFailure, emptyFile, stoppedAt, type UploadFailure } from "../lib/uploadFailure";
 import { useUpload } from "../hooks/useUpload";
 import { useTranslation, type Locale } from "../i18n";
 import FileDropzone from "./FileDropzone";
 import ProgressBar from "./ProgressBar";
 import PasswordInput from "./PasswordInput";
 import TransferCover from "./TransferCover";
+import TransferNotice from "./notice/TransferNotice";
+import UploadNotice from "./notice/UploadNotice";
+import type { DeadEnd } from "./notice/LinkNotice";
 import {
   Loader2,
-  AlertTriangle,
-  ShieldAlert,
   Check,
   X,
   File as FileIcon,
@@ -38,6 +38,8 @@ const removeFileLabels: Record<Locale, string> = {
   sv: "Ta bort fil",
 };
 
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
+
 function formatBytes(bytes: number): string {
   if (bytes === 0) return "0 B";
   const k = 1024;
@@ -46,24 +48,36 @@ function formatBytes(bytes: number): string {
   return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + " " + sizes[i];
 }
 
-export default function RequestPage({
-  requestId: requestIdProp,
-  initialRequest,
-}: { requestId?: string; initialRequest?: PublicRequest | null } = {}) {
-  const params = useParams<{ id: string }>();
-  const requestId = requestIdProp || params.id;
-  const { t, locale } = useTranslation();
-  const [req, setReq] = useState<PublicRequest | null>(initialRequest ?? null);
-  const [loading, setLoading] = useState(!initialRequest);
-  // Store the error *kind*, not a translated string, so the message follows the
-  // active locale and the effect doesn't need `t` as a dependency.
-  const [errorKind, setErrorKind] = useState<"notFound" | "load" | null>(null);
+/** What went wrong with the last try. A new `turn` shows and announces it again. */
+type Problem = { turn: number } & (
+  | { kind: "password" | "locked" }
+  | { kind: "upload"; failure: UploadFailure }
+  | { kind: "skipped"; count: number }
+);
 
+export default function RequestPage({
+  requestId,
+  initialRequest,
+  onDeadEnd,
+}: {
+  requestId: string;
+  initialRequest: PublicRequest;
+  /** The link stopped working while it was open here. */
+  onDeadEnd: (kind: DeadEnd) => void;
+}) {
+  const { t, locale } = useTranslation();
+  const [req, setReq] = useState(initialRequest);
   const [files, setFiles] = useState<File[]>([]);
   const [message, setMessage] = useState("");
   const [password, setPassword] = useState("");
-  const [step, setStep] = useState<"select" | "uploading" | "done">("select");
-  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [step, setStep] = useState<"select" | "uploading" | "failed" | "done">("select");
+  const [problem, setProblem] = useState<Problem | null>(null);
+  const passwordArea = useRef<HTMLDivElement>(null);
+  const dropArea = useRef<HTMLDivElement>(null);
+  const sendAgain = useRef<HTMLButtonElement>(null);
+  // Files that are all in storage while the server's receipt went missing. A
+  // retry only asks for the receipt again, so nothing is sent or counted twice.
+  const unconfirmed = useRef<string[] | null>(null);
   // Maps each selected local File to its server-assigned file_id (the key of
   // the useUpload progress Map) so progress is looked up directly, not by
   // positional index into the Map's keys.
@@ -71,140 +85,111 @@ export default function RequestPage({
 
   const { uploadFiles, progress, isUploading } = useUpload();
 
+  const isExhausted = req.remaining_uploads != null && req.remaining_uploads <= 0;
   useEffect(() => {
-    if (!requestId) return;
-    // Payload already resolved by the caller (PublicResolver) - no refetch.
-    if (initialRequest) {
-      setReq(initialRequest);
-      setLoading(false);
-      return;
-    }
-    let cancelled = false;
-    setLoading(true);
-    setErrorKind(null);
-    publicApi
-      .getRequest(requestId)
-      .then((r) => {
-        if (!cancelled) setReq(r);
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        if (err instanceof ApiError && err.status === 404) {
-          setErrorKind("notFound");
-        } else {
-          setErrorKind("load");
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [requestId, initialRequest]);
+    if (isExhausted && step === "select") onDeadEnd("full");
+  }, [isExhausted, step, onDeadEnd]);
 
-  const isExhausted =
-    req?.remaining_uploads !== undefined &&
-    req.remaining_uploads !== null &&
-    req.remaining_uploads <= 0;
+  useEffect(() => {
+    if (problem?.kind === "password") {
+      // Typing again replaces the wrong password.
+      const input = passwordArea.current?.querySelector("input");
+      input?.focus({ preventScroll: true });
+      input?.select();
+      passwordArea.current?.scrollIntoView({ block: "nearest" });
+    } else if (problem?.kind === "upload" && step === "failed") {
+      sendAgain.current?.focus({ preventScroll: true });
+    }
+  }, [problem, step]);
+
+  const showProblem = (next: DistributiveOmit<Problem, "turn">) =>
+    setProblem((previous) => ({ ...next, turn: (previous?.turn ?? 0) + 1 }));
 
   // Size filtering happens in FileDropzone (the single filtering layer); here we
   // just append the already-accepted files.
   const handleAddFiles = (newFiles: File[]) => {
+    unconfirmed.current = null;
     setFiles((prev) => [...prev, ...newFiles]);
   };
 
-  const handleRejectedFiles = (rejected: File[]) => {
-    setUploadError(
-      t("request.filesTooLarge", {
-        count: rejected.length,
-        size: formatBytes(req?.max_file_size ?? 0),
-      })
-    );
-  };
+  const handleRejectedFiles = (rejected: File[]) => showProblem({ kind: "skipped", count: rejected.length });
 
   const handleRemove = (idx: number) => {
+    unconfirmed.current = null;
     setFiles((prev) => prev.filter((_, i) => i !== idx));
+    // A note about one file has been dealt with, or will come back on the next try.
+    setProblem((current) => (current?.kind === "upload" || current?.kind === "skipped" ? null : current));
   };
 
   const handleUpload = async () => {
-    if (!requestId || files.length === 0) return;
-    setUploadError(null);
+    if (files.length === 0) return;
+    const empty = emptyFile(files);
+    if (empty) {
+      showProblem({ kind: "upload", failure: empty });
+      setStep("select");
+      return;
+    }
     setStep("uploading");
 
     try {
-      const fileInits: FileInit[] = files.map((f) => ({
-        filename: f.name,
-        content_type: f.type || "application/octet-stream",
-        size: f.size,
-      }));
+      if (!unconfirmed.current) {
+        // A failure before the first byte must not show how far the last try got.
+        setFileIdByFile(new Map());
+        const fileInits: FileInit[] = files.map((f) => ({
+          filename: f.name,
+          content_type: f.type || "application/octet-stream",
+          size: f.size,
+        }));
 
-      const res = await publicApi.uploadToRequest(requestId, fileInits, message || undefined, password || undefined);
+        const res = await publicApi.uploadToRequest(requestId, fileInits, message || undefined, password || undefined);
 
-      const configs = res.files.map((serverFile, idx) => ({
-        file_id: serverFile.file_id,
-        file: files[idx],
-        upload_url: serverFile.upload_url,
-        multipart: serverFile.multipart,
-      }));
+        const configs = res.files.map((serverFile, idx) => ({
+          file_id: serverFile.file_id,
+          file: files[idx],
+          upload_url: serverFile.upload_url,
+          multipart: serverFile.multipart,
+        }));
 
-      // Build the local File -> server file_id map so progress renders by id.
-      setFileIdByFile(new Map(configs.map((c) => [c.file, c.file_id])));
+        // Build the local File -> server file_id map so progress renders by id.
+        setFileIdByFile(new Map(configs.map((c) => [c.file, c.file_id])));
 
-      await uploadFiles(
-        requestId,
-        configs,
-        publicApi.completeMultipart
-      );
+        await uploadFiles(
+          requestId,
+          configs,
+          publicApi.completeMultipart
+        );
+        unconfirmed.current = res.files.map((f) => f.file_id);
+      }
 
-      await publicApi.confirmUpload(
-        requestId,
-        res.files.map((f) => f.file_id),
-        message || undefined
-      );
+      await publicApi.confirmUpload(requestId, unconfirmed.current, message || undefined);
 
+      unconfirmed.current = null;
+      setProblem(null);
       setStep("done");
     } catch (err) {
-      if (err instanceof ApiError) {
-        if (err.status === 429) {
-          setUploadError(t("request.tooManyAttempts"));
-        } else if (err.status === 401) {
-          setUploadError(t("request.wrongPassword"));
-        } else {
-          setUploadError(err.message);
-        }
+      const { kind, failure } = describeUploadFailure(err, files, unconfirmed.current ? "confirm" : "send");
+      // Only a missing receipt can be asked for again; any other answer means starting over.
+      if (!["offline", "network", "server", "busy"].includes(kind)) unconfirmed.current = null;
+      if (kind === "gone") onDeadEnd("gone");
+      else if (kind === "limit") onDeadEnd("full");
+      else if (kind === "password" || kind === "locked") {
+        showProblem({ kind });
+        setStep("select");
       } else {
-        setUploadError(err instanceof Error ? err.message : t("request.uploadFailed"));
+        showProblem({ kind: "upload", failure });
+        setStep(failure.place === "upload" ? "failed" : "select");
       }
-      setStep("select");
     }
   };
 
-  if (loading) {
-    return (
-      <div className="grid min-h-32 place-items-center" aria-busy="true">
-        <Loader2 className="size-8 animate-spin text-accent" aria-hidden="true" />
-      </div>
-    );
-  }
+  const chooseOthers = () => {
+    setProblem(null);
+    setStep("select");
+    requestAnimationFrame(() => dropArea.current?.querySelector("button")?.focus());
+  };
 
-  if (errorKind) {
-    const message =
-      errorKind === "notFound"
-        ? t("request.notFoundDescription")
-        : t("request.loadError");
-    return (
-      <section className="transfer-page-panel text-center">
-        <div className="mx-auto mb-4 grid size-12 place-items-center rounded-xl bg-danger/10 text-danger">
-          <AlertTriangle className="size-6" aria-hidden="true" />
-        </div>
-        <h1 className="text-2xl font-bold">{t("request.notFound")}</h1>
-        <p className="mt-2 text-sm text-text-secondary">{message}</p>
-      </section>
-    );
-  }
+  if (isExhausted && step === "select") return null;
 
-  if (!req) return null;
   const expiry = req.expires_at && parseUtcDate(req.expires_at).toLocaleDateString(locale, {
     day: "numeric",
     month: "short",
@@ -215,13 +200,6 @@ export default function RequestPage({
     <>
       <TransferCover variant="request" title={req.title} headingLevel={1} />
       <div className="transfer-page-panel grid gap-5">
-        {isExhausted && (
-          <div role="status" className="flex items-start gap-2 rounded-xl border border-warning/20 bg-warning/10 px-4 py-3 text-sm text-warning">
-            <ShieldAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-            {t("request.uploadLimit")}
-          </div>
-        )}
-
         {step === "done" && (
           <div className="text-center">
             <div role="status">
@@ -236,12 +214,11 @@ export default function RequestPage({
                 type="button"
                 onClick={() => {
                   setStep("select");
+                  setProblem(null);
                   setFiles([]);
                   setMessage("");
                   setFileIdByFile(new Map());
-                  if (requestId) {
-                    publicApi.getRequest(requestId).then(setReq).catch(() => {});
-                  }
+                  publicApi.getRequest(requestId).then(setReq).catch(() => {});
                 }}
                 className="btn-secondary transfer-page-action mt-5"
               >
@@ -249,6 +226,26 @@ export default function RequestPage({
               </button>
             )}
           </div>
+        )}
+
+        {step === "failed" && problem?.kind === "upload" && (
+          <UploadNotice
+            key={problem.turn}
+            t={t}
+            tone="request"
+            failure={problem.failure}
+            at={stoppedAt(files.map((file) => ({ file, progress: progress.get(fileIdByFile.get(file) ?? "") })))}
+            actions={
+              <>
+                <button ref={sendAgain} type="button" className="btn-primary transfer-page-action transfer-page-action--fit" onClick={handleUpload}>
+                  {t("notice.upload.again")}
+                </button>
+                <button type="button" className="min-h-11 font-semibold text-accent underline-offset-4 hover:underline" onClick={chooseOthers}>
+                  {t("notice.upload.change")}
+                </button>
+              </>
+            }
+          />
         )}
 
         {step === "uploading" && (
@@ -304,7 +301,7 @@ export default function RequestPage({
           </section>
         )}
 
-        {step === "select" && !isExhausted && (
+        {step === "select" && (
           <>
             {req.message && (
               <p className="whitespace-pre-wrap text-sm leading-relaxed text-text-secondary">
@@ -328,26 +325,34 @@ export default function RequestPage({
               </ul>
             )}
 
-            {uploadError && (
-              <div role="alert" className="rounded-xl border border-danger/20 bg-danger/10 px-4 py-3 text-sm text-danger">
-                {uploadError}
-              </div>
-            )}
-
             {req.password_required && (
-              <div>
-                <label htmlFor="public-request-password" className="mb-1.5 flex items-center gap-1.5 text-sm font-semibold">
-                  <Lock className="size-3.5 shrink-0 text-text-muted" aria-hidden="true" />
-                  {t("request.passwordRequired")}
-                </label>
-                <PasswordInput
-                  id="public-request-password"
-                  showLabel={t("common.showPassword")}
-                  hideLabel={t("common.hidePassword")}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder={t("request.passwordPlaceholder")}
-                />
+              <div ref={passwordArea} className="grid gap-5">
+                {(problem?.kind === "password" || problem?.kind === "locked") && (
+                  <TransferNotice
+                    key={problem.turn}
+                    size="card"
+                    scene={problem.kind === "locked" ? "locked" : "seal"}
+                    tone="request"
+                    title={t(`notice.${problem.kind}.title`)}
+                  >
+                    <p>{t(`notice.${problem.kind}.body`)}</p>
+                  </TransferNotice>
+                )}
+                <div>
+                  <label htmlFor="public-request-password" className="mb-1.5 flex items-center gap-1.5 text-sm font-semibold">
+                    <Lock className="size-3.5 shrink-0 text-text-muted" aria-hidden="true" />
+                    {t("request.passwordRequired")}
+                  </label>
+                  <PasswordInput
+                    id="public-request-password"
+                    showLabel={t("common.showPassword")}
+                    hideLabel={t("common.hidePassword")}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder={t("request.passwordPlaceholder")}
+                    aria-invalid={problem?.kind === "password" || undefined}
+                  />
+                </div>
               </div>
             )}
 
@@ -365,14 +370,25 @@ export default function RequestPage({
               />
             </div>
 
-            <FileDropzone
-              onFiles={handleAddFiles}
-              onRejected={handleRejectedFiles}
-              maxFileSize={req.max_file_size}
-              dropLabel={t("dropzone.drop")}
-              dragLabel={t("dropzone.drag")}
-              browseLabel={t("dropzone.browse")}
-            />
+            <div ref={dropArea}>
+              <FileDropzone
+                onFiles={handleAddFiles}
+                onRejected={handleRejectedFiles}
+                maxFileSize={req.max_file_size}
+                dropLabel={t("dropzone.drop")}
+                dragLabel={t("dropzone.drag")}
+                browseLabel={t("dropzone.browse")}
+              />
+            </div>
+
+            {problem?.kind === "skipped" && (
+              <TransferNotice key={problem.turn} tone="request">
+                {t("request.filesTooLarge", { count: problem.count, size: formatBytes(req.max_file_size ?? 0) })}
+              </TransferNotice>
+            )}
+            {problem?.kind === "upload" && (
+              <UploadNotice key={problem.turn} t={t} tone="request" failure={problem.failure} at={null} />
+            )}
 
             {files.length > 0 && (
               <>

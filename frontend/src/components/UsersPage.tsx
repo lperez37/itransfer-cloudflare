@@ -5,6 +5,8 @@ import { useAuth } from "../context/AuthContext";
 import { useWorkspace } from "../context/workspace";
 import ConfirmPassword from "./ConfirmPassword";
 import EmailPreferences from "./EmailPreferences";
+import TransferNotice from "./notice/TransferNotice";
+import { explainFailure } from "../lib/failure";
 
 type Action = { title: string; description: string; run: () => Promise<void> };
 function recoveryLink(value: unknown): string | null {
@@ -85,7 +87,7 @@ export default function UsersPage() {
     try {
       setRows((await users.list()).users);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not load users.");
+      setError(explainFailure(err, "The user list didn't load."));
     } finally {
       setLoading(false);
     }
@@ -99,9 +101,7 @@ export default function UsersPage() {
       })
       .catch((err) => {
         if (!cancelled)
-          setError(
-            err instanceof Error ? err.message : "Could not load users.",
-          );
+          setError(explainFailure(err, "The user list didn't load."));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -152,15 +152,9 @@ export default function UsersPage() {
         </p>
       )}
       {error && (
-        <div
-          role="alert"
-          className="text-sm text-danger flex flex-wrap gap-3 items-center"
-        >
-          {error}
-          <button className="btn-secondary" onClick={load}>
-            Retry
-          </button>
-        </div>
+        <TransferNotice actions={<button className="btn-secondary" onClick={load}>Retry</button>}>
+          <p>{error}</p>
+        </TransferNotice>
       )}
       {link && (
         <section
