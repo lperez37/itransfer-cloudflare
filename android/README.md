@@ -57,7 +57,7 @@ adb install -r app/build/outputs/apk/release/app-release.apk
 
 The signing key stays with the maintainer. Share only the APK. The APK signing certificate must match on subsequent updates. Increase `versionCode` when packaging a new release. [Android app signing](https://developer.android.com/studio/publish/app-signing)
 
-Private testing releases use a seven-day iTransfer link. [Testing deployment](AGENTS.md)
+Private testing releases go to the maintainer's Apps page. [Android release](AGENTS.md)
 
 ## Design
 
